@@ -1,12 +1,25 @@
 import os
+import sys
 import unittest
+from importlib import import_module
+from pathlib import Path
+from typing import Any
 from unittest import mock
 
-from adw_light import run_hook
-from after_run_home import (
-    CLAUDE, DENY, LET_THROUGH, OLD_TEST, AfterRunCase, Project, project_files,
-)
-from fake_repo_home import PLAIN_MODULE
+PROJECT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(PROJECT))
+sys.path.insert(0, str(PROJECT / "engine"))
+
+run_hook = import_module("adw_light").run_hook
+after_run_home = import_module("after_run_home")
+CLAUDE = after_run_home.CLAUDE
+DENY = after_run_home.DENY
+LET_THROUGH = after_run_home.LET_THROUGH
+OLD_TEST = after_run_home.OLD_TEST
+AfterRunCase: Any = after_run_home.AfterRunCase
+Project = after_run_home.Project
+project_files = after_run_home.project_files
+PLAIN_MODULE = import_module("fake_repo_home").PLAIN_MODULE
 
 
 REPO = "repo"

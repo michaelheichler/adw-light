@@ -7,14 +7,17 @@ import unittest
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest import mock
 
 PROJECT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT))
 sys.path.insert(0, str(PROJECT / "engine"))
 
-import adw_light
-from lib import blocker_state, end_turn, scan_cache, session_state, stop_scan
+from lib import blocker_state, end_turn, own_writes, scan_cache, session_state, stop_scan
 from lib.config import payload_hook_config
+
+import adw_light
 
 OPEN = float("inf")
 SETUP_SPENT = 3600.0
@@ -62,6 +65,10 @@ def malformed(bucket, path):
     }
 
 
+def scan_clock_moved_past(left):
+    return SimpleNamespace(monotonic=lambda: time.monotonic() - left - REAL_PAST)
+
+
 def stop_timeout():
     hooks = json.loads(HOOKS.read_text(encoding="utf-8"))["hooks"]["Stop"]
     return hooks[0]["hooks"][0]["timeout"]
@@ -98,6 +105,7 @@ class StopRotationInsideAScope(unittest.TestCase):
 
     def track(self, paths, agent=""):
         blocker_state.touch_paths(self.scope(agent), [str(path) for path in paths])
+        own_writes.note_written(self.session(), agent, paths, self.state)
 
     def hold(self, paths):
         list(map(lambda path: blocker_state.set_pending(self.scope(), str(path), PENDING_MARKER), paths))
@@ -146,8 +154,9 @@ class StopRotationInsideAScope(unittest.TestCase):
 
     def cut_with_time_left(self, left):
         self.track(self.flagged[:2])
-        until = time.monotonic() - REAL_PAST
-        self.stop(until, lambda: until - left)
+        until = time.monotonic() + SETUP_SPENT
+        with mock.patch.object(stop_scan, "time", scan_clock_moved_past(left)):
+            self.stop(until, lambda: until - left)
         return self.scan_state()
 
     def stops_over_unchanged_findings(self, per_stop):
@@ -173,6 +182,7 @@ class StopRotationInsideAScope(unittest.TestCase):
         self.hold([self.fixable])
         self.stop()
         self.fixable.write_text(CLEAN_PROSE, encoding="utf-8")
+        own_writes.note_written(self.session(), "", [self.fixable], self.state)
 
         outcome = self.stop()
 

@@ -6,16 +6,17 @@ from pathlib import Path
 from typing import BinaryIO
 
 try:
-    from . import office_text
-    from .binary_content import CONTENT_SAMPLE_BYTES, TEXT_SUFFIXES, is_binary_content
+    from . import git_facts, office_text
+    from .binary_content import CONTENT_SAMPLE_BYTES, is_binary_content
     from .config import effective_config
     from .findings import Finding
     from .markup import TOOL_LINE_RE, is_json_lines
     from .regular_file import open_regular
     from .path_policy import anchored
 except ImportError:
+    import git_facts
     import office_text
-    from binary_content import CONTENT_SAMPLE_BYTES, TEXT_SUFFIXES, is_binary_content
+    from binary_content import CONTENT_SAMPLE_BYTES, is_binary_content
     from config import effective_config
     from findings import Finding
     from markup import TOOL_LINE_RE, is_json_lines
@@ -25,7 +26,9 @@ except ImportError:
 LEGACY_ENV_NAMES = {
     "ADW_FUNC_BLOCK_LINES": "CLEANCODER_FUNC_BLOCK_LINES",
 }
+ARCHIVE_MAGIC = b"PK\x03\x04"
 LENGTH_RULES = frozenset({"file_too_long", "file_length_warning", "file_length_critical"})
+UNSCANNABLE_RULE = "unscannable_file"
 FILE_LENGTH_WARNING = 500
 FILE_LENGTH_CRITICAL = 750
 FILE_LENGTH_BLOCK = 1000
@@ -41,6 +44,19 @@ def in_dot_folder(path: str | Path) -> bool:
 
 def has_generated_marker(head: str) -> bool:
     return any(GENERATED_MARKER_RE.search(line) for line in head.splitlines()[:GENERATED_HEAD_LINES])
+
+
+def has_generated_head(path: Path) -> bool:
+    try:
+        with open_regular(path) as handle:
+            head = handle.read(CONTENT_SAMPLE_BYTES).decode("utf-8", errors="replace")
+    except OSError:
+        return False
+    return has_generated_marker(head)
+
+
+def without_header_lengths(rows: list[dict], *, header_marked: bool) -> list[dict]:
+    return [row for row in rows if row.get("rule") not in LENGTH_RULES] if header_marked else rows
 
 
 def is_data_text(handle: BinaryIO, path: Path) -> bool:
@@ -94,10 +110,14 @@ def _count_open_file_lines(handle: BinaryIO) -> tuple[int, bool] | None:
     return count + int(bool(last) and last != b"\n"), False
 
 
+def _is_binary_sample(path: Path, sample: bytes) -> bool:
+    return is_binary_content(path, sample, git_facts.current().attributes_of(path))
+
+
 def file_line_count(path: Path) -> tuple[int, bool] | None:
     try:
         with open_regular(path) as handle:
-            if is_binary_content(path, handle.read(CONTENT_SAMPLE_BYTES)):
+            if _is_binary_sample(path, handle.read(CONTENT_SAMPLE_BYTES)):
                 return None
             handle.seek(0)
             return _count_open_file_lines(handle)
@@ -112,7 +132,7 @@ def fallback_findings_from_count(path: Path, count: int, capped: bool = True) ->
         shown = f"at least {count}" if capped else str(count)
         detail = f"File has {shown} lines in {path}"
     else:
-        rule = "unscannable_file"
+        rule = UNSCANNABLE_RULE
         action = "Make the file readable UTF-8 text within the scan byte limit."
         detail = f"File could not be fully scanned: {path}"
     return [Finding(
@@ -152,7 +172,7 @@ def nothing_landed(raw_path: str, cwd: Path) -> bool:
 def fallback_findings(path: Path) -> list[dict]:
     try:
         with path.open("rb") as handle:
-            if is_binary_content(path, handle.read(CONTENT_SAMPLE_BYTES)) or is_data_text(handle, path):
+            if _is_binary_sample(path, handle.read(CONTENT_SAMPLE_BYTES)) or is_data_text(handle, path):
                 return []
             handle.seek(0)
             result = _count_open_file_lines(handle)
@@ -170,15 +190,21 @@ def read_scannable(path: Path, config: dict) -> str | None:
         limit = max(0, _max_scan_bytes(cfg))
         with path.open("rb") as handle:
             sample = handle.read(CONTENT_SAMPLE_BYTES)
-            if sample.startswith(b"PK\x03\x04"):
-                return office_text.extract(handle, limit)
-            if os.fstat(handle.fileno()).st_size > limit or is_binary_content(path, sample) or b"\0" in sample:
+            if sample.startswith(ARCHIVE_MAGIC):
+                return None if git_facts.current().is_marked_binary(path) else office_text.extract(handle, limit)
+            if os.fstat(handle.fileno()).st_size > limit or _is_binary_sample(path, sample) or b"\0" in sample:
                 return None
             handle.seek(0)
             raw = handle.read(limit + 1)
             return raw.decode("utf-8", errors="replace") if len(raw) <= limit else None
     except OSError:
         return None
+
+
+def reportable_rows(rows: list[dict], path: Path, *, agent_wrote: bool) -> list[dict]:
+    if agent_wrote and not git_facts.current().is_ignored(path):
+        return rows
+    return [row for row in rows if row.get("rule") != UNSCANNABLE_RULE]
 
 
 def scannable_text(text: str, config: dict) -> str | None:

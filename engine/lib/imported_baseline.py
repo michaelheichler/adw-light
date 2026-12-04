@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 from dataclasses import dataclass
 from collections.abc import Callable, Iterator
@@ -23,7 +24,9 @@ except ImportError:
 
 STATE_KEY = "imported_baseline"
 STORE_DIRNAME = "imported"
+STATE_DIRNAME = "state"
 INDEX_DIRNAME = "paths"
+HUNK_DIRNAME = "hunks"
 GIT_BASELINE = ""
 NEW_FILE = "new"
 BLOCK_BYTES = 1 << 16
@@ -185,15 +188,13 @@ def snapshot_many(session_id: str, paths: list[str], root: str | os.PathLike[str
     return changed
 
 
-def _first_mark(path: Path, store: Path, has_git: Callable[[Path], bool]) -> str | None:
+def _first_mark(path: Path, store: Path) -> str | None:
     if not path.is_file():
         return NEW_FILE
-    if has_git(path):
-        return GIT_BASELINE
     return _captured(path, store)
 
 
-def note_first_seen(session_id: str, paths: list[str], root: str | os.PathLike[str] | None, has_git: Callable[[Path], bool]) -> None:
+def note_first_seen(session_id: str, paths: list[str], root: str | os.PathLike[str] | None) -> None:
     if not session_id:
         return
     store = _store(session_id, root)
@@ -203,7 +204,7 @@ def note_first_seen(session_id: str, paths: list[str], root: str | os.PathLike[s
         if seen is not None:
             _fill_hash_only(Path(key), store, seen)
             continue
-        mark = _first_mark(Path(key), store, has_git)
+        mark = _first_mark(Path(key), store)
         if mark is not None:
             _put_mark(index, key, mark, replace=False)
 
@@ -223,15 +224,63 @@ def note_written(session_id: str, paths: list[str], root: str | os.PathLike[str]
         _put_mark(index, key, NEW_FILE, replace=False)
 
 
+def _state_roots(root: str | os.PathLike[str] | None) -> list[str | os.PathLike[str] | None]:
+    return [None] if root is None else [root, Path(root) / STATE_DIRNAME]
+
+
+def _stored_mark(
+    session_id: str, root: str | os.PathLike[str] | None, key: str,
+) -> tuple[str, Path] | None:
+    for candidate in _state_roots(root):
+        mark = _read_mark(_index(session_id, candidate), key)
+        if mark is not None:
+            return mark, _store(session_id, candidate)
+    return None
+
+
 def lookup(cfg: dict, path: str | os.PathLike[str]) -> Snapshot | None:
     session_id = cfg.get("session_id")
     if not isinstance(session_id, str) or not session_id:
         return None
-    root = cfg.get("state_root")
     try:
-        digest = _read_mark(_index(session_id, root), path_key(path))
+        stored = _stored_mark(session_id, cfg.get("state_root"), path_key(path))
     except (OSError, ValueError):
         return None
-    if not digest or digest == NEW_FILE:
+    if stored is None or stored[0] in (NEW_FILE, GIT_BASELINE):
         return None
-    return Snapshot(digest, _store(session_id, root) / digest)
+    digest, store = stored
+    return Snapshot(digest, store / digest)
+
+
+def _hunk_file(
+    session_id: str, root: str | os.PathLike[str] | None, path: str | os.PathLike[str],
+) -> Path:
+    return _store(session_id, root) / HUNK_DIRNAME / text_digest(path_key(path))
+
+
+def note_hunks(
+    session_id: str, hunks: dict[str, list[str] | None], root: str | os.PathLike[str] | None,
+) -> None:
+    if not session_id:
+        return
+    for path, parts in hunks.items():
+        target = _hunk_file(session_id, root, path)
+        if parts is None:
+            target.unlink(missing_ok=True)
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        state_recovery.atomic_write(target, json.dumps(parts))
+
+
+def edited_hunk(cfg: dict, path: str | os.PathLike[str]) -> list[str] | None:
+    session_id = cfg.get("session_id")
+    if not isinstance(session_id, str) or not session_id:
+        return None
+    try:
+        stored = _hunk_file(session_id, cfg.get("state_root"), path)
+        parts = json.loads(stored.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(parts, list) or not all(isinstance(part, str) for part in parts):
+        return None
+    return parts

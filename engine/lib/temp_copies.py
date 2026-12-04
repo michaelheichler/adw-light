@@ -6,12 +6,22 @@ import os
 from pathlib import Path
 from typing import NamedTuple
 
-from lib.shell_syntax import _bare, _basename, _command_word_index, _segments
-from lib.path_policy import anchored, anchored_identity
-from lib.scan_input import in_dot_folder
-from lib.shell_parse import line_segments
-from lib.temp_scope import _within, outside_project_temp
-from lib.write_targets import _drop_target_dir, _expand_home, _target_directory
+try:
+    from .imported_baseline import file_digest
+    from .path_policy import anchored, anchored_identity
+    from .scan_input import in_dot_folder
+    from .shell_parse import line_segments
+    from .shell_syntax import _bare, _basename, _command_word_index, _segments
+    from .temp_scope import _within, outside_project_temp
+    from .write_targets import _drop_target_dir, _expand_home, _target_directory
+except ImportError:
+    from imported_baseline import file_digest
+    from path_policy import anchored, anchored_identity
+    from scan_input import in_dot_folder
+    from shell_parse import line_segments
+    from shell_syntax import _bare, _basename, _command_word_index, _segments
+    from temp_scope import _within, outside_project_temp
+    from write_targets import _drop_target_dir, _expand_home, _target_directory
 
 COPY_VERBS = frozenset({"cp", "mv", "install", "rsync"})
 GLOB_CHARS = frozenset("*?[")
@@ -39,11 +49,15 @@ def temp_copy_destinations(command: str, cwd: Cwd) -> list[str]:
     return list(dict.fromkeys(landing.destination for landing in _landings(command, cwd, None)))
 
 
+def _is_owned(landing: Landing, authored: frozenset[str]) -> bool:
+    return landing.source in authored or file_digest(landing.destination) in authored
+
+
 def copy_landings(command: str, cwd: Cwd, authored: frozenset[str]) -> tuple[list[str], list[str]]:
     owned: dict[str, None] = {}
     imported: dict[str, None] = {}
     for landing in _landings(command, cwd, authored):
-        (owned if landing.source in authored else imported)[landing.destination] = None
+        (owned if _is_owned(landing, authored) else imported)[landing.destination] = None
     return list(owned), [path for path in imported if path not in owned]
 
 
@@ -135,15 +149,17 @@ def _moved_landings(copy: _Copy, source: Path) -> list[Landing]:
             Landing(os.path.join(base, str(item.relative_to(root))), str(item))
             for item in sorted(root.rglob("*")) if item.is_file()
         ]
-    return [landing for landing in landings if copy.authored is None or landing.source in copy.authored]
+    authored = copy.authored
+    return [landing for landing in landings if authored is None or _is_owned(landing, authored)]
 
 
 def _moved_glob_landings(copy: _Copy) -> list[Landing]:
     if not copy.authored or not copy.destination.is_dir():
         return []
-    pattern = source_key(copy.source, copy.cwd)
-    return [
-        Landing(key, str(copy.destination / Path(key).name))
-        for key in sorted(copy.authored)
-        if fnmatch.fnmatchcase(key, pattern) and (copy.destination / Path(key).name).is_file()
-    ]
+    folder, name = os.path.split(source_key(copy.source, copy.cwd))
+    landings = (
+        Landing(str(Path(folder) / item.name), str(item))
+        for item in sorted(copy.destination.iterdir())
+        if fnmatch.fnmatchcase(item.name, name) and item.is_file()
+    )
+    return [landing for landing in landings if _is_owned(landing, copy.authored)]

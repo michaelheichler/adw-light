@@ -5,6 +5,7 @@ import unittest
 from itertools import count
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import ClassVar
 from unittest import mock
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -24,6 +25,7 @@ CLEAN_NOTE = {"notes.md": "Short.\n"}
 RELATIVE_INDEX = ".git/alt-index"
 COMMIT = " git commit -m x"
 UNSCANNED_REFUSAL = ("deny", [])
+UNREAD_NOTE: tuple[None, list[str]] = (None, ["commit_unread"])
 PROSE_FINDING = ("deny", ["utilize"])
 STAGED = {"plain": {}, "clean": CLEAN_NOTE, "bad": BAD_PROSE}
 
@@ -38,6 +40,8 @@ def repository(folder, staged):
 
 
 class AlternateIndexHome(unittest.TestCase):
+    state: ClassVar[Path]
+
     @classmethod
     def setUpClass(cls):
         workspace = TemporaryDirectory()
@@ -61,8 +65,20 @@ class AlternateIndexHome(unittest.TestCase):
         before = self.reports()
         body = {"session_id": session, "hook_event_name": event, **payload}
         response = run_hook(event, body, state_dir=self.state, git_view=self.git)
-        rows = [row for report, batch in self.reports().items() for row in batch[len(before.get(report, [])):]]
-        return response.get("hookSpecificOutput", {}).get("permissionDecision"), sorted({row["rule"] for row in rows})
+        rows = [
+            row
+            for report, batch in self.reports().items()
+            for row in batch[len(before.get(report, [])):]
+        ]
+        ledger = self.state / "ledger" / "ledger.jsonl"
+        if ledger.exists():
+            for line in ledger.read_text(encoding="utf-8").splitlines():
+                row = json.loads(line)
+                if line.strip() and row.get("session_id") == session:
+                    rows.append(row)
+        decision = response.get("hookSpecificOutput", {}).get("permissionDecision")
+        rules = sorted({row["rule"] for row in rows if row.get("rule")})
+        return decision, rules
 
     def bash(self, name, command):
         session = f"index-{next(self.calls)}"
@@ -104,14 +120,17 @@ class CommittingFromALiteralAlternateIndex(AlternateIndexHome):
 
 
 class CommittingFromADynamicIndex(AlternateIndexHome):
-    def test_index_from_a_variable_is_refused_without_a_scan(self):
-        self.assertEqual(self.bash("clean", "GIT_INDEX_FILE=$IDX" + COMMIT), UNSCANNED_REFUSAL)
+    def test_index_from_a_variable_passes_with_an_unread_note(self):
+        """Feed input, check the return value."""
+        self.assertEqual(self.bash("clean", "GIT_INDEX_FILE=$IDX" + COMMIT), UNREAD_NOTE)
 
-    def test_index_from_a_quoted_variable_is_refused_without_a_scan(self):
-        self.assertEqual(self.bash("clean", 'GIT_INDEX_FILE="$IDX"' + COMMIT), UNSCANNED_REFUSAL)
+    def test_index_from_a_quoted_variable_passes_with_an_unread_note(self):
+        """Feed input, check the return value."""
+        self.assertEqual(self.bash("clean", 'GIT_INDEX_FILE="$IDX"' + COMMIT), UNREAD_NOTE)
 
-    def test_index_from_a_command_substitution_is_refused_without_a_scan(self):
-        self.assertEqual(self.bash("clean", "GIT_INDEX_FILE=$(mktemp)" + COMMIT), UNSCANNED_REFUSAL)
+    def test_index_from_a_command_substitution_passes_with_an_unread_note(self):
+        """Feed input, check the return value."""
+        self.assertEqual(self.bash("clean", "GIT_INDEX_FILE=$(mktemp)" + COMMIT), UNREAD_NOTE)
 
 
 class CommittingWithAnotherLocationVariable(AlternateIndexHome):

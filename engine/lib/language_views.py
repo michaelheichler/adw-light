@@ -4,22 +4,22 @@ import re
 from pathlib import PurePath
 
 try:
+    from . import language_index
     from .declaration_mask import declaration_view
-    from .language_layer import language_of, layer_for
-    from .language_model import COMMENT_KINDS, PYTHON, TEXT_KINDS, Kind, Layer, blanked, shifted
+    from .grammar_spans import DEFAULT_SCRIPT, SCRIPT_HOSTS, script_language
+    from .language_layer import PYTHON_NAME, language_of, layer_for
+    from .language_model import COMMENT_KINDS, TEXT_KINDS, Kind, Layer, blanked, shifted
     from .markup import CommentSource, Region, RegionKind, comment_scan_source, render_regions
 except ImportError:
+    import language_index
     from declaration_mask import declaration_view
-    from language_layer import language_of, layer_for
-    from language_model import COMMENT_KINDS, PYTHON, TEXT_KINDS, Kind, Layer, blanked, shifted
+    from grammar_spans import DEFAULT_SCRIPT, SCRIPT_HOSTS, script_language
+    from language_layer import PYTHON_NAME, language_of, layer_for
+    from language_model import COMMENT_KINDS, TEXT_KINDS, Kind, Layer, blanked, shifted
     from markup import CommentSource, Region, RegionKind, comment_scan_source, render_regions
 
 SCRIPT_OPEN_RE = re.compile(r"<script\b[^>]*>", re.IGNORECASE)
 SCRIPT_CLOSE = "</script"
-LANG_ATTR_RE = re.compile(r"""\blang\s*=\s*["']?(\w+)""", re.IGNORECASE)
-SCRIPT_LANGUAGES = {"ts": "typescript", "typescript": "typescript", "tsx": "tsx"}
-DEFAULT_SCRIPT = "javascript"
-MIXED_GRAMMAR_EXTS = frozenset({".html", ".htm", ".vue", ".svelte"})
 
 
 def comment_views(source: CommentSource) -> tuple[str, ...]:
@@ -35,7 +35,7 @@ def comment_views(source: CommentSource) -> tuple[str, ...]:
 def code_views(path: str, text: str) -> tuple[str, ...]:
     lexer = declaration_view(text, PurePath(path.lower()).suffix)
     language = language_of(path)
-    if language is None or language == PYTHON:
+    if language is None or language == PYTHON_NAME:
         return (lexer,)
     layer = layer_for(path, language, text)
     if not layer.precise:
@@ -53,12 +53,16 @@ def merged_findings(primary: list[dict], extra: list[dict]) -> list[dict]:
     return primary + [row for row in extra if (row.get("rule"), row.get("line")) not in seen]
 
 
+def script_layer_reasons(source: CommentSource) -> frozenset[str]:
+    layers = _source_layers(source) if source.mixed else []
+    return frozenset(layer.reason for layer in layers if not layer.precise)
+
+
 def _source_layers(source: CommentSource) -> list[Layer]:
-    suffix = PurePath(source.path.lower()).suffix
     if source.mixed:
-        return _script_layers(source) if suffix in MIXED_GRAMMAR_EXTS else []
+        return _script_layers(source) if language_index.resolve(source.path).language in SCRIPT_HOSTS else []
     language = language_of(source.path)
-    if language is None or language == PYTHON:
+    if language is None or language == PYTHON_NAME:
         return []
     return [layer_for(source.path, language, source.text)]
 
@@ -77,8 +81,7 @@ def _script_body(text: str, region: Region) -> tuple[int, int, str]:
     if opening is None:
         return region.start, region.end, DEFAULT_SCRIPT
     closing = text.rfind(SCRIPT_CLOSE, opening.end(), region.end)
-    attribute = LANG_ATTR_RE.search(opening.group(0))
-    language = SCRIPT_LANGUAGES.get(attribute.group(1).lower(), DEFAULT_SCRIPT) if attribute else DEFAULT_SCRIPT
+    language = script_language(opening.group(0))
     return opening.end(), closing if closing >= 0 else region.end, language
 
 

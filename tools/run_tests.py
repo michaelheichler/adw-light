@@ -17,6 +17,7 @@ from typing import NamedTuple
 from time import monotonic
 
 ROOT = Path(__file__).resolve().parents[1]
+SUITE_LIMIT_SECONDS = 300
 
 
 def clean_commit() -> str:
@@ -31,6 +32,7 @@ SHARED_GRAMMAR_MODULES = frozenset((
     "test_gate_false_positives_011_k.py",
     "test_qa011_round2_shell.py",
     "test_qa011_scan_bypasses.py",
+    "test_r5_marker_in_string.py",
     "test_t05_wording_debt_refresh.py",
     "test_t11_large_payload.py",
     "test_t11_lexer_defects.py",
@@ -145,11 +147,15 @@ def main() -> int:
         return status
     if not count:
         sys.exit("No tests counted. No pass recorded.")
+    if elapsed >= SUITE_LIMIT_SECONDS:
+        limit_note = f"Suite took {elapsed:.2f} s, limit {SUITE_LIMIT_SECONDS} s. No pass recorded."
+        print(limit_note, file=sys.stderr)
+        return 1
     if commit and clean_commit() == commit:
         record_pass(commit, count, elapsed)
         print(f"Recorded {count} passing tests for {commit} in {elapsed:.2f} seconds.")
     else:
-        print("Tests passed without a stamp. The checkout was dirty or changed during the run.")
+        print(f"Passed in {elapsed:.2f} s without a stamp. The checkout was dirty or changed.")
     return 0
 
 

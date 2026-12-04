@@ -312,6 +312,19 @@ RULES: dict[str, Entry] = {
         "Hard-coded system path",
         "Notes a literal system or temporary path that may differ between machines",
     ),
+    "commit_unread": Entry(
+        "Commit the gate cannot read",
+        "Notes a commit the gate cannot read before it runs and lets it through",
+    ),
+    "comments_unchecked": Entry(
+        "Comments the gate cannot check",
+        "Notes a code file whose comments no grammar can read, so they stay unchecked"
+        " and never block",
+    ),
+    "write_unproven": Entry(
+        "Payload the gate cannot prove",
+        "Notes an inline code payload the gate cannot prove read-only and lets it through",
+    ),
     "wording_assertion": Entry(
         "Test checks wording",
         "Blocks a test whose expected value is a prose sentence, because a text edit turns it red while the code still works",

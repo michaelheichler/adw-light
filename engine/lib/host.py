@@ -1,7 +1,10 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
+from enum import StrEnum
 
 CLAUDE = "claude"
 CODEX = "codex"
@@ -10,8 +13,6 @@ COWORK = "cowork"
 SUPPORTED = (CLAUDE, CODEX, OMP, COWORK)
 
 OMP_ENV = "OMPCODE"
-CLAUDE_ENV = "CLAUDECODE"
-CODEX_ENV = "ADW_CODEX_HOOK"
 COWORK_ENV = "CLAUDE_CODE_IS_COWORK"
 
 
@@ -19,37 +20,53 @@ class UnknownHostError(RuntimeError):
     pass
 
 
+class Wiring(StrEnum):
+    CLAUDE = CLAUDE
+    CODEX = CODEX
+
+
+def parse_wiring(value: str | None) -> Wiring:
+    try:
+        return Wiring(value or "")
+    except ValueError:
+        reason = f"ADW Lite needs --host claude or --host codex, and got {value!r}."
+        raise UnknownHostError(reason) from None
+
+
+_WIRING: ContextVar[Wiring] = ContextVar("adw_wiring", default=Wiring.CLAUDE)
+
+
+@contextmanager
+def wired(wiring: Wiring) -> Iterator[Wiring]:
+    token = _WIRING.set(wiring)
+    try:
+        yield wiring
+    finally:
+        _WIRING.reset(token)
+
+
+def active_wiring() -> Wiring:
+    return _WIRING.get()
+
+
 def _flag(environment: Mapping[str, str] | None, name: str) -> bool:
     env = os.environ if environment is None else environment
     return bool(env.get(name, "").strip())
 
 
+def current_host(wiring: str, environment: Mapping[str, str] | None = None) -> str:
+    if parse_wiring(wiring) is Wiring.CODEX:
+        return OMP if _flag(environment, OMP_ENV) else CODEX
+    return COWORK if _flag(environment, COWORK_ENV) else CLAUDE
+
+
+def active_host(environment: Mapping[str, str] | None = None) -> str:
+    return current_host(active_wiring(), environment)
+
+
+def is_codex_host() -> bool:
+    return active_wiring() is Wiring.CODEX
+
+
 def is_omp_host(environment: Mapping[str, str] | None = None) -> bool:
-    return _flag(environment, OMP_ENV)
-
-
-def is_codex_host(environment: Mapping[str, str] | None = None) -> bool:
-    return _flag(environment, CODEX_ENV)
-
-
-def is_cowork_host(environment: Mapping[str, str] | None = None) -> bool:
-    return _flag(environment, COWORK_ENV)
-
-
-def is_claude_host(environment: Mapping[str, str] | None = None) -> bool:
-    return _flag(environment, CLAUDE_ENV) and not is_omp_host(environment)
-
-
-_ORDER = (
-    (OMP, is_omp_host),
-    (CODEX, is_codex_host),
-    (COWORK, is_cowork_host),
-    (CLAUDE, is_claude_host),
-)
-
-
-def current_host(environment: Mapping[str, str] | None = None) -> str:
-    for name, detect in _ORDER:
-        if detect(environment):
-            return name
-    raise UnknownHostError("no supported host marker is present")
+    return active_host(environment) == OMP

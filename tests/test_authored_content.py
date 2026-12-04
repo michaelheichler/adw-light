@@ -81,6 +81,7 @@ def docx(document_xml):
 
 
 DASHED_DOCX = docx(f'<w:document xmlns:w="{WORD_NAMESPACE}"><w:body><w:p><w:r><w:t>{DASHED_SENTENCE}</w:t></w:r></w:p></w:body></w:document>')
+FLAGGED_DOCX = docx(f'<w:document xmlns:w="{WORD_NAMESPACE}"><w:body><w:p><w:r><w:t>{FLAGGED_PROSE}</w:t></w:r></w:p></w:body></w:document>')
 KDOC_OLD = " * The caller owns the handle."
 KDOC_NEW = " * This function returns the value."
 FOLDERS = {
@@ -127,6 +128,9 @@ class AuthoredContentRegressions(unittest.TestCase):
         with zipfile.ZipFile(cls.base / "docx" / "report.docx", "w") as archive:
             for member, text in DASHED_DOCX.items():
                 archive.writestr(member, text)
+        with zipfile.ZipFile(cls.base / "docx" / "flagged.docx", "w") as archive:
+            for member, text in FLAGGED_DOCX.items():
+                archive.writestr(member, text)
         (cls.base / "broken_docx" / "broken.docx").write_bytes(b"PK\x03\x04" + b"not a zip archive" * 20)
         cls.git = FakeGitView({"roots": {str(cls.base / name): tracked(files) for name, files in COMMITTED.items()}})
         environment = mock.patch.dict(os.environ, {"HOME": str(cls.base / "home"), "PATH": os.environ.get("PATH", "")}, clear=True)
@@ -156,6 +160,22 @@ class AuthoredContentRegressions(unittest.TestCase):
 
     def stop(self):
         return self.hook("Stop", last_assistant_message="Done.")
+
+    def finding_outcomes(self, path):
+        session = "s" + hashlib.sha256(self.id().encode()).hexdigest()[:20]
+        ledger = self.state / "ledger" / "ledger.jsonl"
+        rows = (
+            json.loads(line)
+            for line in ledger.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        )
+        return {
+            (row.get("rule"), row.get("outcome"))
+            for row in rows
+            if row.get("session_id") == session
+            and row.get("path") == str(path)
+            and row.get("rule")
+        }
 
     def run_in_root(self, command):
         subprocess.run(command, shell=True, cwd=self.root, check=True)
@@ -261,15 +281,41 @@ class AuthoredContentRegressions(unittest.TestCase):
         self.assertIn(f"{target.name}:{line_of(content, FLAGGED_WORD)} ", self.deny_reason(response))
         self.assertIn("(utilize)", self.deny_reason(response))
 
-    def test_docx_with_an_em_dash_in_its_document_body_blocks_stop(self):
+    def test_real_docx_prose_is_report_only_at_record_and_stop(self):
+        """A test must verify what the code does for its client, never how it does it."""
+        path = self.root / "flagged.docx"
         self.start_session()
-        self.post_tool("Write", file_path=str(self.root / "report.docx"), content="")
 
-        stop = self.stop()
+        recorded = self.post_tool("Write", file_path=str(path), content="")
+        stopped = self.stop()
 
-        self.assertEqual("block", stop["decision"])
-        self.assertIn("report.docx:1 ", stop["reason"])
-        self.assertIn("(banned_dash)", stop["reason"])
+        self.assertEqual(
+            (
+                recorded.get("hookSpecificOutput", {}).get("permissionDecision"),
+                stopped.get("decision"),
+                self.finding_outcomes(path),
+            ),
+            (None, None, {(FLAGGED_WORD, "would_block")}),
+        )
+
+    def test_docx_with_an_em_dash_in_its_document_body_is_report_only(self):
+        """A test must verify what the code does for its client, never how it does it."""
+        path = self.root / "report.docx"
+        self.start_session()
+        self.post_tool("Write", file_path=str(path), content="")
+
+        stopped = self.stop()
+
+        self.assertEqual(
+            (stopped.get("decision"), self.finding_outcomes(path)),
+            (
+                None,
+                {
+                    ("banned_dash", "would_block"),
+                    ("ste_phrasal_verb", "would_block"),
+                },
+            ),
+        )
 
     def test_malformed_docx_never_blocks_stop(self):
         self.start_session()
@@ -312,7 +358,8 @@ FOLDERS_BY_TEST = {
     "test_prose_redirected_by_awk_is_flagged_and_blocks_stop": "awk",
     "test_gradle_log_from_a_pristine_wrapper_draws_no_length_finding_and_no_stop_block": "gradle",
     "test_timestamp_prefixed_prose_written_by_the_agent_gets_prose_findings": "timeline",
-    "test_docx_with_an_em_dash_in_its_document_body_blocks_stop": "docx",
+    "test_real_docx_prose_is_report_only_at_record_and_stop": "docx",
+    "test_docx_with_an_em_dash_in_its_document_body_is_report_only": "docx",
     "test_malformed_docx_never_blocks_stop": "broken_docx",
     "test_content_guessed_prose_file_is_allowed_with_its_findings_noted": "notes",
     "test_post_tool_batch_scans_written_files_in_the_first_turn_before_any_stop": "batch",

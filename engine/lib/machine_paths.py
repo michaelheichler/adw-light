@@ -8,20 +8,26 @@ from posixpath import normpath
 from typing import Iterator
 
 try:
+    from . import language_index
     from .command_words import SHELL_BUILTINS, SHELL_TOOLS
+    from .language_policy import LanguageName
     from .language_units import named_test_path
     from .findings import finding_row
     from .language_layer import language_of, layer_for
     from .language_model import COMMENT_KINDS, Kind, blanked
-    from .markup import MIXED_LANGUAGE_EXTS, RegionKind, extract_regions, render_regions
+    from .markup import RegionKind, extract_regions, render_regions
+    from .prose_mask import is_tag_markup
     from .temp_mirror import TEMP_ROOTS, literal_prefix, mirrored_temp
 except ImportError:
+    import language_index
     from command_words import SHELL_BUILTINS, SHELL_TOOLS
+    from language_policy import LanguageName
     from language_units import named_test_path
     from findings import finding_row
     from language_layer import language_of, layer_for
     from language_model import COMMENT_KINDS, Kind, blanked
-    from markup import MIXED_LANGUAGE_EXTS, RegionKind, extract_regions, render_regions
+    from markup import RegionKind, extract_regions, render_regions
+    from prose_mask import is_tag_markup
     from temp_mirror import TEMP_ROOTS, literal_prefix, mirrored_temp
 
 RULE = "hard_coded_path"
@@ -53,7 +59,9 @@ DEPLOY_DIRS = frozenset({
 DEPLOY_SUFFIXES = frozenset({".sh", ".bash", ".zsh", ".ps1", ".yml", ".yaml", ".tf", ".tfvars", ".hcl"})
 CONTAINER_NAMES = ("dockerfile", "containerfile")
 COMPOSE_RE = re.compile(r"^(?:docker-)?compose(?:[.\-][\w.\-]*)?\.ya?ml$")
-DASH_COMMENT_SUFFIXES = frozenset({".sql", ".lua", ".hs", ".lhs", ".elm", ".ada", ".adb", ".ads", ".vhd", ".vhdl"})
+DASH_COMMENT_LANGUAGES = frozenset(
+    map(LanguageName, ("SQL", "Lua", "Haskell", "Literate Haskell", "Elm", "Ada", "VHDL"))
+)
 LINE_COMMENT_RE = re.compile(r"(?:^|(?<=\s))(?://|#)|/\*")
 DASH_LINE_COMMENT_RE = re.compile(r"(?:^|(?<=\s))(?://|#|--\s)|/\*")
 BLOCK_LINE_RE = re.compile(r"^\s*(?:\*|/\*|//|#|;)")
@@ -80,10 +88,11 @@ HOME_REFERENCE_RE = re.compile(r"\$\{?HOME\b|~|%(?:USERPROFILE|HOMEPATH|HOMEDRIV
 HOME_ROOTS = frozenset({"Users", "home", "root"})
 ROOT_SEGMENTS = frozenset(root.split("/")[0] for root in MACHINE_ROOTS)
 TOKEN_SEPARATOR_RE = re.compile(r"[:,\s]+")
+STRING_SHEBANG_RE = re.compile(r"""(?:(?<=\n)|(?<=["'`]))[ \t]*#!/[^\s"'`]*""")
 
 
 def path_findings(path: str, text: str) -> list[dict]:
-    if is_deploy_path(path) or _venv_path(path):
+    if is_deploy_path(path):
         return []
     view = code_view(path, text)
     rows = []
@@ -289,10 +298,9 @@ def _is_url_route(line: str, start: int, token: str) -> bool:
 
 
 def code_view(path: str, text: str) -> str:
-    suffix = PurePath(path.lower()).suffix
-    if suffix in MIXED_LANGUAGE_EXTS:
+    if is_tag_markup(path):
         return _lexer_view(render_regions(text, extract_regions(path, text), {RegionKind.SCRIPT}))
-    dashes = suffix in DASH_COMMENT_SUFFIXES
+    dashes = language_index.resolve(path).language in DASH_COMMENT_LANGUAGES
     language = language_of(path)
     if language is None:
         return _lexer_view(text, dashes)
@@ -306,7 +314,15 @@ def code_view(path: str, text: str) -> str:
             head = re.match(r'''[rRuU]*["']{1,3}([a-z][\w-]*)\s''', literal)
             if head and (head[1] in SHELL_BUILTINS or head[1] in SHELL_TOOLS):
                 spans.extend((start + hit.start(), start + hit.end()) for hit in re.finditer(r'''(?<=[\s"'=<>])~(?=/)''', literal))
+    if "#!" in text and named_test_path(path):
+        spans.extend(_string_shebang_spans(text, layer.spans(frozenset({Kind.STRING}))))
     return blanked(text, spans)
+
+
+def _string_shebang_spans(text: str, strings: list[tuple[int, int]]) -> Iterator[tuple[int, int]]:
+    for start, end in strings:
+        for hit in STRING_SHEBANG_RE.finditer(text, start, end):
+            yield hit.start(), hit.end()
 
 
 def _lexer_view(text: str, dashes: bool = False) -> str:

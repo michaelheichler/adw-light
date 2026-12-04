@@ -4,6 +4,7 @@ import os
 import re
 import tempfile
 from collections.abc import Callable, Iterator
+from functools import lru_cache
 from pathlib import Path
 
 try:
@@ -12,17 +13,27 @@ except ImportError:
     import config_roots as config_paths
 from typing import NamedTuple
 
-from lib import git_port
-from lib.path_policy import anchored, anchored_identity, exited_project, marked_project
-from lib.shell_expansion import Expansions
-from lib.shell_syntax import _bare, _basename, _command_word_index, _is_literal_token, _segments, _tokens, _without_redirects
-from lib.shell_text import shell_tokens
+try:
+    from . import config as project_config
+    from . import git_port
+    from .path_policy import anchored, anchored_identity, exited_project, marked_project
+    from .shell_expansion import Expansions
+    from .shell_syntax import _bare, _basename, _command_word_index, _is_literal_token, _segments, _tokens, _without_redirects
+    from .shell_text import shell_tokens
+except ImportError:
+    import config as project_config
+    import git_port
+    from path_policy import anchored, anchored_identity, exited_project, marked_project
+    from shell_expansion import Expansions
+    from shell_syntax import _bare, _basename, _command_word_index, _is_literal_token, _segments, _tokens, _without_redirects
+    from shell_text import shell_tokens
 
 FIXED_TEMP_ROOTS = ("/tmp", "/private/tmp", "/var/folders", "/private/var/folders")
 DIRECTORY_VERBS = frozenset({"cd", "pushd", "popd"})
 LEADING_CD_SEPARATORS = frozenset({"&&", ";"})
 EXPANDING_RE = re.compile(r"[*?\[{\\$`]")
 MAX_DIRECTORY_CANDIDATES = 16
+OWNER_SCRATCH = "scratch_roots"
 Directories = tuple[str, ...] | None
 Resolve = Callable[[str], "str | None"]
 
@@ -41,9 +52,37 @@ def _forms(path: Path) -> tuple[Path, ...]:
         return (lexical,)
 
 
-def temp_roots() -> tuple[Path, ...]:
-    raw = (*FIXED_TEMP_ROOTS, tempfile.gettempdir(), os.environ.get("TMPDIR") or "")
+def temp_roots(cwd: str | os.PathLike[str] | None = None) -> tuple[Path, ...]:
+    raw = (
+        *FIXED_TEMP_ROOTS, tempfile.gettempdir(), os.environ.get("TMPDIR") or "",
+        *owner_scratch_roots(cwd),
+    )
     return tuple({form for item in raw if item for form in _forms(Path(item))})
+
+
+def owner_scratch_roots(cwd: str | os.PathLike[str] | None) -> tuple[str, ...]:
+    if not cwd or not Path(cwd).is_absolute():
+        return ()
+    config_path = project_config.project_config_path(cwd)
+    try:
+        stamp = config_path.stat()
+    except OSError:
+        return ()
+    return _listed_scratch_roots(config_path, (stamp.st_mtime_ns, stamp.st_size))
+
+
+@lru_cache(maxsize=32)
+def _listed_scratch_roots(config_path: Path, _stamp: tuple[int, int]) -> tuple[str, ...]:
+    try:
+        listed = project_config.load_project_config(config_path).settings.get(OWNER_SCRATCH)
+    except (OSError, ValueError, TypeError):
+        return ()
+    if type(listed) is not list:
+        return ()
+    project = config_path.parent
+    return tuple(
+        str(project / Path(root).expanduser()) for root in listed if type(root) is str and root
+    )
 
 
 def _within(path: Path, roots: tuple[Path, ...]) -> bool:
@@ -58,7 +97,7 @@ def cwd_forms(cwd: str | os.PathLike[str]) -> tuple[Path, ...]:
 def scratch_session(cwd: Path) -> bool:
     directory = cwd.resolve()
     return (
-        _within(directory, temp_roots())
+        _within(directory, temp_roots(cwd))
         and exited_project(cwd.absolute()) is None
         and marked_project(directory, all_ancestors=True) is None
         and (not directory.is_dir() or git_port.view().toplevel(directory) is None)
@@ -86,7 +125,7 @@ def outside_project_temp(
     if not cwd or not Path(cwd).is_absolute():
         return False
     forms = _forms(anchored(path, Path(cwd or ".").absolute()))
-    roots = temp_roots() if roots is None else roots
+    roots = temp_roots(cwd) if roots is None else roots
     if not all(_within(form, roots) for form in forms):
         return False
     if project is None:

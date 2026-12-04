@@ -6,15 +6,26 @@ import re
 import shlex
 from pathlib import Path
 
-from lib import git_port
-from lib.comment_rules import scan_comment_contract
-from lib.regular_file import open_regular
-from lib.shell_lines import command_lines
-from lib.shell_parse import _journal_words
-from lib.shell_syntax import (
-    VERSIONED_PYTHON_RE, _bare, _basename, _is_literal_token, _payload_command_index, _pipeline_groups,
-    _without_redirects, interpreter_invocation,
-)
+try:
+    from . import git_port
+    from .comment_rules import scan_comment_contract
+    from .regular_file import open_regular
+    from .shell_lines import command_lines
+    from .shell_parse import _journal_words
+    from .shell_syntax import (
+        VERSIONED_PYTHON_RE, _bare, _basename, _is_literal_token, _payload_command_index, _pipeline_groups,
+        _without_redirects, interpreter_invocation,
+    )
+except ImportError:
+    import git_port
+    from comment_rules import scan_comment_contract
+    from regular_file import open_regular
+    from shell_lines import command_lines
+    from shell_parse import _journal_words
+    from shell_syntax import (
+        VERSIONED_PYTHON_RE, _bare, _basename, _is_literal_token, _payload_command_index, _pipeline_groups,
+        _without_redirects, interpreter_invocation,
+    )
 
 LOCAL_TOOLS = frozenset({
     "mosquitto_sub", "journalctl", "ffmpeg", "ffprobe", "esphome", "pio", "platformio", "idf.py",

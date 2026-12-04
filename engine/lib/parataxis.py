@@ -2,22 +2,23 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterator
-from pathlib import PurePath
 from typing import NamedTuple
 
 try:
     from .findings import finding_row
     from .findings import spanning
-    from .markup import INLINE_CODE_RE, MIXED_LANGUAGE_EXTS
+    from .markup import INLINE_CODE_RE
     from .parataxis_lexicon import ABBREVIATIONS, ENGLISH, GERMAN as GERMAN_LEXICON, Lexicon
     from .prose_language import GERMAN
+    from .prose_mask import is_tag_markup
     from .prose_structure import LIST_ITEM_RE, Paragraph, ProseLine, _markdown_prose_lines, _source_line
 except ImportError:
     from findings import finding_row
     from findings import spanning
-    from markup import INLINE_CODE_RE, MIXED_LANGUAGE_EXTS
+    from markup import INLINE_CODE_RE
     from parataxis_lexicon import ABBREVIATIONS, ENGLISH, GERMAN as GERMAN_LEXICON, Lexicon
     from prose_language import GERMAN
+    from prose_mask import is_tag_markup
     from prose_structure import LIST_ITEM_RE, Paragraph, ProseLine, _markdown_prose_lines, _source_line
 
 FAMILY = "english"
@@ -196,7 +197,7 @@ def prose_blocks(lines: list[ProseLine]) -> Iterator[Paragraph]:
 
 
 def blocks(path: str, lines: list[ProseLine]) -> list[Paragraph]:
-    if PurePath(path.lower()).suffix in MIXED_LANGUAGE_EXTS:
+    if is_tag_markup(path):
         return [[(number, line.strip())] for number, line in lines if line.strip()]
     return list(prose_blocks(lines))
 

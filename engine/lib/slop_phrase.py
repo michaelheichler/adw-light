@@ -171,6 +171,11 @@ _LEAD_IN = _SENTENCE_START + (
     rf"(?:{_LEAD_PRONOUN}(?:{_LEAD_WORD}[ \t]+){{0,5}}{_LEAD_WORD}:(?=[ \t]+\S)"
     rf"|(?:{_LEAD_WORD}[ \t]+){{0,5}}(?:is|are|was|were)(?=,[^,.!?\n]*(?:[.!?\n]|$)|[ \t]+that\b))"
 )
+_LIST_ITEM = r"(?!(?:i|we|you|it|this|that|they|he|she)\b)[\w./-]+(?:[ \t]+[\w./-]+){0,2}"
+_INLINE_LIST = re.compile(
+    rf"[ \t]+{_LIST_ITEM}(?:,[ \t]*{_LIST_ITEM})*,?[ \t]+(?:and|or)[ \t]+{_LIST_ITEM}(?:[.!?](?=\s|$)|[ \t]*(?:\n|$))",
+    re.I,
+)
 _MODAL = r"(?:can|could|should|must|may|might|will|would|shall|need|have)"
 _READER_FRAME = _SENTENCE_START + (
     r"(?:let[ \t]+(?:me|us)[ \t]+\w+[ \t]+you[ \t]+\w+"
@@ -383,6 +388,10 @@ def _literal_office_idiom(text: str, found: re.Match[str]) -> bool:
     return bool(found.group().lower().startswith("circl") and re.match(r"\s+to\b", after, re.I) and _literal_use(after))
 
 
+def _inline_list(text: str, found: re.Match[str]) -> bool:
+    return found.group().endswith(":") and _INLINE_LIST.match(text, found.end()) is not None
+
+
 def phrase_family_matches(patterns: tuple[re.Pattern[str], ...], text: str, literal: LiteralCheck | None = None) -> Iterator[re.Match[str]]:
     for pattern in patterns:
         if pattern.search(text) is None:
@@ -396,7 +405,7 @@ _FORMULAIC_RULES = {
     "formulaic_opener": PhraseFamily.compile(*FORMULAIC_OPENERS),
     "formulaic_filler": PhraseFamily.compile(*FILLER_PATTERNS),
     "filler_phrase": PhraseFamily.compile(*EXTRA_FILLER_PATTERNS),
-    "throat_clearing_opener": PhraseFamily.compile(_LEAD_IN),
+    "throat_clearing_opener": PhraseFamily.compile(_LEAD_IN, literal=_inline_list),
     "throat_clearing_idiom": PhraseFamily.compile(*THROAT_CLEARING_PATTERNS),
     "emphasis_crutch": PhraseFamily.compile(*EMPHASIS_CRUTCH_PATTERNS),
     "meta_commentary": PhraseFamily.compile(_READER_FRAME, _DOCUMENT_FRAME),

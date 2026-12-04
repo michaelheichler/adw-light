@@ -3,13 +3,14 @@ from __future__ import annotations
 import os
 import time
 from collections import Counter
-from collections.abc import Callable, Collection, Iterable
+from collections.abc import Callable, Collection, Iterable, Iterator
 from pathlib import Path
 from typing import NamedTuple
 
 try:
     from . import (
         config_roots,
+        git_port,
         language_layer,
         language_units,
         payloads,
@@ -19,10 +20,13 @@ try:
     )
     from .config import contract_strings, effective_config
     from .findings import Finding
+    from .git_errors import GitPortError
     from .regular_file import read_regular_text
+    from .scan_input import in_dot_folder
     from .test_rules import file_units, wording_assertion
 except ImportError:
     import config_roots
+    import git_port
     import language_layer
     import language_units
     import payloads
@@ -31,7 +35,9 @@ except ImportError:
     import tests_policy
     from config import contract_strings, effective_config
     from findings import Finding
+    from git_errors import GitPortError
     from regular_file import read_regular_text
+    from scan_input import in_dot_folder
     from test_rules import file_units, wording_assertion
 
 RULE = "wording_debt_lock"
@@ -56,7 +62,6 @@ PARSE_OVERFLOWS = (MemoryError, RecursionError)
 STABLE_GAPS = frozenset({OVERSIZED, UNREADABLE})
 CACHED_GAPS = STABLE_GAPS | {PARSER_OVERFLOW, test_units.SYNTAX_ERROR}
 BUDGET_REASONS = frozenset({language_layer.SIZE_BUDGET, language_layer.TIME_BUDGET})
-SKIPPED_DIRS = frozenset({"node_modules", "__pycache__", "venv", "site-packages", "build", "dist", "target"})
 ACTION = (
     "Leave unchanged wording tests as they are. Check behavior when you add or change assertions. "
     "The Full report lists every unit under units."
@@ -143,15 +148,27 @@ def _walk_limit() -> int:
 
 
 def _walked(root: str) -> Walk:
-    limit = _walk_limit()
-    paths: list[str] = []
+    try:
+        listed = git_port.view().disk_paths(Path(root)) or []
+    except GitPortError:
+        return _limited(_folder_files(root))
+    return _limited(str(Path(root) / name) for name in listed if not in_dot_folder(name))
+
+
+def _folder_files(root: str) -> Iterator[str]:
     for folder, directories, names in os.walk(root):
-        directories[:] = sorted(name for name in directories if not name.startswith(".") and name not in SKIPPED_DIRS)
-        for name in names:
-            if len(paths) >= limit:
-                return Walk(paths, True)
-            paths.append(os.path.join(folder, name))
-    return Walk(paths, False)
+        directories[:] = sorted(name for name in directories if not name.startswith("."))
+        yield from (os.path.join(folder, name) for name in names)
+
+
+def _limited(paths: Iterable[str]) -> Walk:
+    limit = _walk_limit()
+    kept: list[str] = []
+    for path in paths:
+        if len(kept) >= limit:
+            return Walk(kept, True)
+        kept.append(path)
+    return Walk(kept, False)
 
 
 def _counted(path: str, root: str) -> bool:
@@ -163,7 +180,7 @@ def parse_gap(path: str, text: str | None, deadline: float) -> str:
     language = language_layer.language_of(path)
     if text and test_units.language_of(path) == test_units.PYTHON:
         return test_units.parsed_python(text).gap
-    if not text or language in (None, language_layer.PYTHON) or test_units.language_of(path) is not None:
+    if not text or language in (None, language_layer.PYTHON_NAME) or test_units.language_of(path) is not None:
         return ""
     named = language_units.named_test_path(path) or path.lower().endswith(language_units.BATS_SUFFIX)
     if not named and not language_units.MARKER_RE.search(text):

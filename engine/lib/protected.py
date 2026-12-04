@@ -17,8 +17,9 @@ except ImportError:
 
 try:
     from .config import (
-        CONFIG_NAME, CONTRACT_STRINGS_KEY, DEFAULTS, MAX_PROJECT_CONFIG_BYTES,
-        _parse_project_config, load_project_config, project_config_path,
+        CONFIG_NAME, CONTRACT_STRINGS_KEY, DEFAULTS, MAX_PROJECT_CONFIG_BYTES, OWNER_KEYS,
+        ProjectConfig, _parse_project_config, flatten_settings, load_project_config,
+        project_config_path,
     )
     from .findings import finding_row
     from .path_policy import PROJECT_MARKERS, exited_project, marked_project
@@ -26,8 +27,9 @@ try:
     from .temp_scope import cwd_forms, outside_project_temp, scratch_session
 except ImportError:
     from config import (
-        CONFIG_NAME, CONTRACT_STRINGS_KEY, DEFAULTS, MAX_PROJECT_CONFIG_BYTES,
-        _parse_project_config, load_project_config, project_config_path,
+        CONFIG_NAME, CONTRACT_STRINGS_KEY, DEFAULTS, MAX_PROJECT_CONFIG_BYTES, OWNER_KEYS,
+        ProjectConfig, _parse_project_config, flatten_settings, load_project_config,
+        project_config_path,
     )
     from findings import finding_row
     from path_policy import PROJECT_MARKERS, exited_project, marked_project
@@ -39,7 +41,7 @@ CONFIG_SEAL_BASENAME = CONFIG_NAME
 SEAL_MARKERS = PROJECT_MARKERS - {CONFIG_NAME}
 POLICY_KEYS = (DEFAULTS.keys() - {"max_rows", "list_item_cap", "prose_colon_limit", "adw_model"}) | {
     CONTRACT_STRINGS_KEY, "function_block_lines", "ledger_root", "max_scan_bytes", "protected_paths_authorized",
-    "state_root", "stop_stall_limit", "tests_allow_until",
+    "state_root", "stop_stall_limit", "tests_allow_until", *OWNER_KEYS,
 }
 TEST_WRITER_STEM = "adw-test-writer"
 AUTH_ENV = "ADW_ALLOW_PROTECTED_EDIT"
@@ -372,11 +374,16 @@ def same_enforcement(path: Path, before: str | None, after: str | None) -> bool:
     if before is None or after is None:
         return False
     try:
-        settings = [_parse_project_config(path, text.encode("utf-8")).settings for text in (before, after)
+        projects = [_parse_project_config(path, text.encode("utf-8")) for text in (before, after)
                     if len(text.encode("utf-8")) <= MAX_PROJECT_CONFIG_BYTES]
     except ValueError:
         return False
-    return len(settings) == 2 and all(settings[0].get(key) == settings[1].get(key) for key in POLICY_KEYS)
+    return len(projects) == 2 and is_same_policy(projects[0], projects[1])
+
+
+def is_same_policy(current: ProjectConfig, pending: ProjectConfig) -> bool:
+    written = flatten_settings(current.data), flatten_settings(pending.data)
+    return all(written[0].get(key) == written[1].get(key) for key in POLICY_KEYS)
 
 
 def _config_write_action(path: Path, content: str | None) -> str | None:
@@ -390,7 +397,7 @@ def _config_write_action(path: Path, content: str | None) -> str | None:
         pending = _parse_project_config(path, raw)
     except (OSError, ValueError):
         return POLICY_ACTION
-    if current.exists and all(current.settings.get(key) == pending.settings.get(key) for key in POLICY_KEYS):
+    if current.exists and is_same_policy(current, pending):
         return None
     return POLICY_ACTION
 

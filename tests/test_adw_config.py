@@ -1,6 +1,7 @@
 import importlib.util
 import io
 import json
+import os
 import shlex
 import unittest
 from pathlib import Path
@@ -59,6 +60,9 @@ class ConfigCommandTests(unittest.TestCase):
         workspace = TemporaryDirectory()
         cls.addClassCleanup(workspace.cleanup)
         root = Path(workspace.name).resolve()
+        environment = mock.patch.dict(os.environ, {"ADW_STATE_ROOT": str(root / "state")})
+        environment.start()
+        cls.addClassCleanup(environment.stop)
         cls.gate_project = seeded_project(root, "gate")
         cls.nested = cls.gate_project / "pkg" / "deep"
         cls.nested.mkdir(parents=True)

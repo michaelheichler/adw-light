@@ -1,0 +1,30 @@
+{
+  "Markdown": {
+    "type": "prose",
+    "aliases": ["md", "pandoc"],
+    "extensions": [".md"],
+    "filenames": ["README.md"]
+  },
+  "Text": {
+    "type": "prose",
+    "aliases": ["fundamental"],
+    "extensions": [".txt"],
+    "filenames": ["LICENSE"]
+  },
+  "reStructuredText": {
+    "type": "prose",
+    "aliases": ["rst"],
+    "extensions": [".rst", ".rst.txt", ".txt"]
+  },
+  "jq": {
+    "type": "programming",
+    "aliases": ["jq"],
+    "extensions": [".jq"]
+  },
+  "Python": {
+    "type": "programming",
+    "aliases": ["python3"],
+    "extensions": [".py"],
+    "interpreters": ["python", "python3"]
+  }
+}

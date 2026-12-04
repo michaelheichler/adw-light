@@ -4,22 +4,30 @@ import ast
 import bisect
 import functools
 import re
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from pathlib import PurePath
 from typing import NamedTuple
 
 try:
+    from . import language_index
     from .brace_functions import _brace_pairs, block_ends, masked_code
     from .declaration_mask import declaration_view
+    from .language_policy import LanguageName
 except ImportError:
+    import language_index
     from brace_functions import _brace_pairs, block_ends, masked_code
     from declaration_mask import declaration_view
+    from language_policy import LanguageName
 
 PYTHON = "python"
 RUST = "rust"
 JAVASCRIPT = "javascript"
-LANGUAGES = {".py": PYTHON, ".rs": RUST, **dict.fromkeys((".ts", ".tsx", ".js", ".jsx"), JAVASCRIPT)}
-_JS_PATH_RE = re.compile(r"\.(?:test|spec|cy)\.(?:[cm]?[jt]sx?)$", re.IGNORECASE)
+LANGUAGES = {
+    LanguageName("Python"): PYTHON,
+    LanguageName("Rust"): RUST,
+    **dict.fromkeys(map(LanguageName, ("TypeScript", "TSX", "JavaScript")), JAVASCRIPT),
+}
+_JS_PATH_RE = re.compile(r"\.(?:test|spec|cy)\.[jt]sx?$", re.IGNORECASE)
 _JS_TEST_RE = re.compile(r"(?<![\w$.])(?P<kind>test|it|describe)(?:\.(?:only|skip|todo))?\s*\(")
 _JS_CALLBACK_RE = re.compile(r"=>\s*\{|\bfunction\s*\w*\s*\([^)]*\)\s*\{")
 _JS_ASSERT_RE = re.compile(r"(?<![\w$.])(?:(?:expect|assert)\s*\(|assert\s*\.\s*\w+\s*\()")
@@ -55,8 +63,24 @@ class Unit(NamedTuple):
     offset: int = 0
 
 
+def linguist_names(path: str) -> tuple[LanguageName, ...]:
+    index = language_index.load_index(language_index.INDEX_PATH)
+    extension_candidates = (
+        candidate.language
+        for suffix in language_index.dotted_suffixes(PurePath(path).name)
+        for candidate in index.extensions.get(suffix, ())
+    )
+    resolved = language_index.resolve(path, index=index).language
+    return tuple(name for name in dict.fromkeys((resolved, *extension_candidates)) if name)
+
+
+def table_language(table: Collection[LanguageName], path: str) -> LanguageName | None:
+    return next((name for name in linguist_names(path) if name in table), None)
+
+
 def language_of(path: str) -> str | None:
-    language = LANGUAGES.get(PurePath(path.lower()).suffix)
+    name = table_language(LANGUAGES, path)
+    language = None if name is None else LANGUAGES[name]
     if language == JAVASCRIPT and not _JS_PATH_RE.search(path):
         return None
     return language
@@ -209,15 +233,18 @@ def _attributes_start(text: str, test_attribute: int) -> int:
 
 
 def rust_cfg_test_blocks(text: str) -> list[str]:
-    visible = declaration_view(text, ".rs")
+    return [text[start:end] for start, end in rust_cfg_test_spans(declaration_view(text, ".rs"))]
+
+
+def rust_cfg_test_spans(visible: str) -> list[tuple[int, int]]:
     ends = dict(_brace_pairs(visible))
     openings = sorted(ends)
-    blocks: list[str] = []
+    spans: list[tuple[int, int]] = []
     for found in _CFG_TEST_RE.finditer(visible):
         position = bisect.bisect_left(openings, found.end())
         stop = visible.find(";", found.end())
         if position < len(openings) and not 0 <= stop < openings[position]:
-            blocks.append(text[found.start():ends[openings[position]] + 1])
+            spans.append((found.start(), ends[openings[position]] + 1))
         else:
-            blocks.append(text[found.start():stop + 1 if stop >= 0 else len(text)])
-    return blocks
+            spans.append((found.start(), stop + 1 if stop >= 0 else len(visible)))
+    return spans

@@ -123,7 +123,7 @@ CASES = (
     Case("a26_expletive_there_without_that", "notes.md", "There is one file in the folder.\n", NONE, ()),
     Case("a26_empty_intensifier_very", "notes.md", "The build is very slow.\n", DENY, ("empty_intensifier",)),
     Case("a26_empty_intensifier_bare_adjective", "notes.md", "The build is slow.\n", NONE, ()),
-    Case("a27_quoted_phrase_without_a_mention_word", "notes.md", "The guide uses \"let me walk you through\" twice.\n", OBSERVE, ("meta_commentary_idiom",)),
+    Case("a27_double_quoted_phrase_is_hidden_from_prose_rules", "notes.md", "The guide uses \"let me walk you through\" twice.\n", NONE, ()),
     Case("a27_quoted_phrase_after_a_mention_word", "notes.md", "The guide uses the phrase \"let me walk you through\" twice.\n", NONE, ()),
     Case("a28_de_repeated_connector_two_openers", "notes.md", "Das gilt für die Tests. Außerdem gilt es für die Pakete. Ferner gilt es für die Builds.\n", OBSERVE, ("de_repeated_connector",)),
     Case("a28_de_repeated_connector_one_opener", "notes.md", "Das gilt für die Tests. Außerdem gilt es für die Pakete. Es gilt auch für die Builds.\n", NONE, ()),

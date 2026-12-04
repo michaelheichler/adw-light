@@ -5,16 +5,31 @@ from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 
-from lib import payloads, tests_policy
-from lib.config import effective_hook_config, project_config_path
-from lib.baseline import baseline_mode, colon_ownership, split_pending_file
-from lib.findings import Finding
-from lib.regular_file import open_regular
-from lib.path_policy import anchored, anchored_identity, marked_project
-from lib.scan_input import _max_scan_bytes, file_length_policy, file_line_count, mostly_tool_output, scannable_text
-from lib.scanner import _code_file, scan_all
-from lib.shell_parse import LiteralWrite, literal_writes
-from lib.temp_scope import command_targets
+try:
+    from . import payloads, tests_policy
+    from .config import effective_hook_config, project_config_path
+    from .baseline import baseline_mode, colon_ownership, split_pending_file
+    from .code_length_scan import note_tool_output_share
+    from .findings import Finding
+    from .regular_file import open_regular
+    from .path_policy import anchored, anchored_identity, marked_project
+    from .scan_input import _max_scan_bytes, file_length_policy, file_line_count, scannable_text
+    from .scanner import _code_file, scan_all
+    from .shell_parse import LiteralWrite, literal_writes
+    from .temp_scope import command_targets
+except ImportError:
+    import payloads
+    import tests_policy
+    from config import effective_hook_config, project_config_path
+    from baseline import baseline_mode, colon_ownership, split_pending_file
+    from code_length_scan import note_tool_output_share
+    from findings import Finding
+    from regular_file import open_regular
+    from path_policy import anchored, anchored_identity, marked_project
+    from scan_input import _max_scan_bytes, file_length_policy, file_line_count, scannable_text
+    from scanner import _code_file, scan_all
+    from shell_parse import LiteralWrite, literal_writes
+    from temp_scope import command_targets
 
 
 WriteConfig = Callable[[str], dict]
@@ -167,8 +182,9 @@ def _append_length_row(finding: Finding) -> dict:
 
 
 def _append_length_finding(path: str, body: str, before: FileLength, after: FileLength) -> dict | None:
-    if not _code_file(path, body) or mostly_tool_output(body):
+    if not _code_file(path, body):
         return None
+    note_tool_output_share(path, body)
     policy = file_length_policy(after.count)
     if policy is None or (policy[0] != "file_too_long" and policy == file_length_policy(before.count)):
         return None

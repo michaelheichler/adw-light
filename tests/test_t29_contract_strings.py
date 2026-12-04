@@ -83,7 +83,10 @@ class ContractStringGate(unittest.TestCase):
         cls.template_gate = seeded(cls.root, "template_gate", {"tests": "deny"})
         cls.spec_template_gate = seeded(cls.root, "spec_template_gate", {"tests": "deny"})
         cls.template_debt = seeded(cls.root, "template_debt", {"tests": "deny"}, [(PROBE, suite(TEMPLATED, RESPACED, MOVED))])
-        environment = mock.patch.dict(os.environ, {"HOME": str(cls.root / "home")})
+        environment = mock.patch.dict(
+            os.environ,
+            {"HOME": str(cls.root / "home"), "ADW_STATE_ROOT": str(cls.root / "state")},
+        )
         environment.start()
         cls.addClassCleanup(environment.stop)
         HOOK.apply(f"contract add {TEMPLATE}", str(cls.template_gate), time.time())

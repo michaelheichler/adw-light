@@ -5,30 +5,30 @@ import re
 from bisect import bisect_right
 from collections.abc import Iterator
 from functools import lru_cache
-from pathlib import Path, PurePath
+from pathlib import Path
 from statistics import fmean, pstdev
 from typing import NamedTuple
 
 try:
     from .findings import finding_row, spanning
     from .markup import (
-        MIXED_LANGUAGE_EXTS,
         _strip_english_hidden,
         _strip_inline_code,
         markdown_lines,
     )
     from .parataxis_lexicon import ABBREVIATIONS
+    from .prose_mask import is_tag_markup
     from .scan_input import int_setting as _int_setting
     from .triad_items import ListRun, forced_triad
 except ImportError:
     from findings import finding_row, spanning
     from markup import (
-        MIXED_LANGUAGE_EXTS,
         _strip_english_hidden,
         _strip_inline_code,
         markdown_lines,
     )
     from parataxis_lexicon import ABBREVIATIONS
+    from prose_mask import is_tag_markup
     from scan_input import int_setting as _int_setting
     from triad_items import ListRun, forced_triad
 
@@ -283,7 +283,7 @@ def _three_item_markdown_rows(path: str, lines: list[ProseLine]) -> list[dict]:
 
 
 def _paragraph_groups(path: str, lines: list[ProseLine]) -> list[Paragraph]:
-    if PurePath(path.lower()).suffix in MIXED_LANGUAGE_EXTS:
+    if is_tag_markup(path):
         return [[(number, line.strip())] for number, line in lines if line.strip()]
     return list(_paragraphs(lines))
 

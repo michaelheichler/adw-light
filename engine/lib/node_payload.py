@@ -24,6 +24,9 @@ NODE_REFLECTION_RE = re.compile(
     r"getOwnProperty\w*|require|import|Function|eval|Reflect|module|global|globalThis|this|arguments|WebAssembly)\b|"
     r"\bprocess\b(?!\s*\.\s*(?:version|versions|platform|arch|pid|argv|env|execPath|release|uptime|cwd|exit)\b)"
 )
+NODE_BUILTIN_WRITE_RE = re.compile(
+    r"\b(?:fs|child_process|worker_threads|cluster|vm|inspector|net|http|https|http2|dgram|tls|repl)\b"
+)
 LITERAL_KEY_RE = re.compile(r"""\[\s*(['"])([A-Za-z_$][\w$]*)\1\s*\]""")
 LITERAL_KEY_AT_RE = re.compile(r"""\s*(?:\d+|'[^'\\\n]*'|"[^"\\\n]*")\s*\]""")
 ARRAY_OPENERS = frozenset("(,=:[{;")
@@ -123,6 +126,12 @@ def _call_arguments(text: str, start: int) -> list[str] | None:
         else:
             current.append(token)
     return None
+
+
+def can_node_write(payload: str, directories: Sequence[str]) -> bool:
+    stripped = without_json_requires(payload, directories) or payload
+    judged = without_fs_reads(stripped) or stripped
+    return node_reflection(judged) or NODE_BUILTIN_WRITE_RE.search(judged) is not None
 
 
 def node_reflection(payload: str) -> bool:

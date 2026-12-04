@@ -204,6 +204,12 @@ def mask_target(target):
     return masked, arguments + userinfo + credentials + client_credentials
 
 
+def ledger_session_id() -> str:
+    payload = _LEDGER_PAYLOAD.get()
+    session_id = payload.get("session_id") if isinstance(payload, dict) else None
+    return session_id if isinstance(session_id, str) else ""
+
+
 def _refused_target(decision):
     payload = _LEDGER_PAYLOAD.get()
     if not payload or decision.outcome != "block" or decision.event not in {"PreToolUse", "PreCommit"}:
@@ -248,6 +254,15 @@ class LedgerInvocation:
     payload: dict
     ledger_root: str | os.PathLike[str] | None
     state_root: str | os.PathLike[str] | None
+
+
+@dataclass(frozen=True, slots=True)
+class LedgerScope:
+    hook: str
+    turn_id: str
+
+
+_LEDGER_SCOPE: ContextVar[LedgerScope | None] = ContextVar("ledger_scope", default=None)
 
 
 @dataclass(frozen=True, slots=True)
@@ -546,9 +561,11 @@ def run_with_ledger(*values: object, **fields: object) -> dict:
         session_state.acquire_session_lease(session_id, invocation.state_root)
     started = time.monotonic()
     token = _LEDGER_PAYLOAD.set(invocation.payload)
+    scope_token = _LEDGER_SCOPE.set(LedgerScope(invocation.hook, turn_id))
     try:
         return gate(turn_id)
     finally:
+        _LEDGER_SCOPE.reset(scope_token)
         _LEDGER_PAYLOAD.reset(token)
         duration_ms = int((time.monotonic() - started) * 1000)
         if session_id and heartbeat_marks.worth_a_row(session_id, invocation.hook, turn_id, invocation.state_root, duration_ms):

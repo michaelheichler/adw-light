@@ -123,10 +123,10 @@ class PathLiteralsInTests(InMemoryHookCase):
         verdict = self.exact_verdict(PATH_TEST, path_test(expression))
         self.assertEqual(verdict, (DENY, ((HOME_RULE, LITERAL_LINE), (SYSTEM_RULE, LITERAL_LINE))))
 
-    def test_site_packages_file_holding_a_real_home_leaves_no_row(self):
-        """Feed input, check the return value."""
+    def test_site_packages_file_outside_a_git_repo_holding_a_real_home_is_refused(self):
+        """A test must verify what the code does for its client, never how it does it."""
         content = "DATA = " + quoted(self.real_home()) + "\n"
-        self.assertEqual(self.write(self.work / VENV_MODULE, content), PASSED)
+        self.assertEqual(self.write(self.work / VENV_MODULE, content), (DENY, [HOME_RULE]))
 
 
 class CitationsOfChangedTestsOnly(InMemoryHookCase):

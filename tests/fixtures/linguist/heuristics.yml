@@ -1,0 +1,23 @@
+{
+  "disambiguations": [
+    {
+      "extensions": [".txt"],
+      "rules": [
+        {"language": "Text"},
+        {"language": "reStructuredText"}
+      ]
+    },
+    {
+      "extensions": [".md"],
+      "rules": [
+        {"language": "Markdown"}
+      ]
+    },
+    {
+      "extensions": [".fr"],
+      "rules": [
+        {"language": "Text"}
+      ]
+    }
+  ]
+}

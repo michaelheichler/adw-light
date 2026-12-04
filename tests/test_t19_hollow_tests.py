@@ -1,7 +1,17 @@
+import json
 import unittest
 
-from t19_language_home import ALLOWED, LIBRARY_NEEDED, LIBRARY_READY, blocked, cited, exact_verdict, fallback_verdict, uncited
-
+from t19_language_home import (
+    ALLOWED,
+    LIBRARY_NEEDED,
+    LIBRARY_READY,
+    UnitHome,
+    blocked,
+    cited,
+    exact_verdict,
+    fallback_verdict,
+    uncited,
+)
 
 KOTLIN_PATH = "src/CalcTest.kt"
 KOTLIN_SOURCE = """package calc
@@ -209,8 +219,17 @@ class FallbackKeepsOldHollowBehavior(unittest.TestCase):
     def test_hollow_kotlin_test_passes_without_the_library(self):
         self.assertEqual(fallback_verdict(self, KOTLIN_PATH, uncited(KOTLIN_SOURCE)), ALLOWED)
 
-    def test_javascript_lexer_still_blocks_the_hollow_it_callback(self):
-        self.assertEqual(fallback_verdict(self, "src/a.test.js", JS_TESTS), hollow_at(2))
+    def test_javascript_lexer_reports_the_hollow_it_callback_without_denying(self):
+        """A test must verify what the code does for its client, never how it does it."""
+        home = UnitHome(self, exact=False)
+        call = home.write("src/a.test.js", JS_TESTS)
+        decision = json.loads(call.stdout).get("hookSpecificOutput", {}).get("permissionDecision")
+        ledger = home.state / "ledger" / "ledger.jsonl"
+        rows = [json.loads(line) for line in ledger.read_text(encoding="utf-8").splitlines()]
+        outcomes = [row["outcome"] for row in rows if row.get("rule") == "hollow_test"]
+
+        self.assertEqual(((call.returncode, decision, home.rule_lines()), outcomes),
+                         ((0, None, (("hollow_test", 2),)), ["would_block"]))
 
 
 if __name__ == "__main__":

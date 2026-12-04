@@ -2,7 +2,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 import sqlite3
-from . import session_state
+try:
+    from . import session_state
+except ImportError:
+    import session_state
 
 DB_NAME = "principles.sqlite"
 

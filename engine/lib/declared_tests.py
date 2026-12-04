@@ -6,28 +6,36 @@ from collections.abc import Iterator
 from pathlib import PurePath
 
 try:
-    from .brace_functions import BRACE_LANGUAGE_EXTS
+    from . import language_layer
     from .declaration_mask import declaration_view
-    from .language_views import code_views
-    from .test_units import rust_cfg_test_blocks
+    from .language_model import blanked
+    from .language_policy import LanguageName
+    from .language_units import grammar_test_nodes, named_test_path
+    from .language_views import code_view
+    from .test_units import SYNTAX_ERROR, parsed_python, rust_cfg_test_spans, table_language
 except ImportError:
-    from brace_functions import BRACE_LANGUAGE_EXTS
+    import language_layer
     from declaration_mask import declaration_view
-    from language_views import code_views
-    from test_units import rust_cfg_test_blocks
+    from language_model import blanked
+    from language_policy import LanguageName
+    from language_units import grammar_test_nodes, named_test_path
+    from language_views import code_view
+    from test_units import SYNTAX_ERROR, parsed_python, rust_cfg_test_spans, table_language
 
-PYTHON_EXTS = frozenset({".py", ".pyi"})
+PYTHON = LanguageName("Python")
+RUST = LanguageName("Rust")
 PYTHON_FRAMEWORKS = frozenset({"pytest", "unittest", "hypothesis", "nose", "nose2", "testtools", "doctest", "behave", "pytest_bdd"})
 PYTHON_CASE_BASES = frozenset({"TestCase", "IsolatedAsyncioTestCase"})
 PYTEST_SETTINGS = frozenset({"pytestmark", "collect_ignore", "collect_ignore_glob", "__test__"})
 BRANCHING = (ast.If, ast.Try, ast.With, ast.AsyncWith)
-PYTHON_FALLBACK_RE = re.compile(r"^(?:import|from)\s+(?:pytest|unittest|hypothesis)\b|^\s*def test_\w*\(.*:\s*\n\s+assert\b", re.M)
+PYTHON_GRAMMAR = "python"
+PYTHON_STATEMENTS = r"\b(?:import|class|def|pytestmark|collect_ignore|__test__)\b"
 JS_TEST_IMPORT_RE = (
     r"(?:\bfrom|\brequire\s*\(|^\s*import)\s*['\"](?:vitest|jest|@jest/globals|bun:test|node:test|mocha|chai|ava|tap|uvu"
     r"|@playwright/test|@testing-library/[\w-]+|supertest)(?:/[^'\"]*)?['\"]"
 )
 JS_TEST_CALL_RE = r"^\s*(?:describe|it|test|suite|context|bench)(?:(?:\.\w+)*\s*\(\s*['\"`]|(?:\.\w+)*\.each\b)"
-RUST_TEST_RE = re.compile(r"#\[\s*(?:tokio\s*::\s*)?test\b")
+RUST_TEST = r"#\[\s*(?:tokio\s*::\s*)?test\b"
 GO_TEST = r'^import\s+(?:\w+\s+)?"testing"|^\s*(?:\w+\s+)?"testing"\s*$|^func\s+(?:Test|Benchmark|Fuzz|Example)(?![a-z])\w*\s*\('
 RUBY_TEST = (
     r"^\s*require(?:_relative)?\s*\(?\s*['\"](?:rspec|minitest|test/unit|test_helper|spec_helper|rails_helper)\b"
@@ -49,53 +57,82 @@ DART_TEST = r"^\s*import\s+['\"]package:(?:test|flutter_test|integration_test)/"
 SHELL_TEST = r"^@test\s|^\s*(?:\.|source)\s+\S*shunit2\b"
 LUA_TEST = r"^\s*(?:describe|it)\s*\(\s*['\"]"
 SNAPSHOT_TEST = r"^exports\["
+JS_TEST = JS_TEST_IMPORT_RE + "|" + JS_TEST_CALL_RE
 PATTERNS = {
-    **dict.fromkeys(BRACE_LANGUAGE_EXTS, JS_TEST_IMPORT_RE + "|" + JS_TEST_CALL_RE),
-    ".go": GO_TEST, ".rb": RUBY_TEST, ".php": PHP_TEST, ".swift": SWIFT_TEST, ".dart": DART_TEST,
-    **dict.fromkeys((".java", ".kt", ".kts", ".scala", ".groovy"), JVM_TEST),
-    ".cs": DOTNET_TEST, ".ex": ELIXIR_TEST, ".exs": ELIXIR_TEST,
-    **dict.fromkeys((".c", ".cc", ".cpp", ".cxx", ".h", ".hpp"), NATIVE_TEST),
-    **dict.fromkeys((".bats", ".sh", ".bash"), SHELL_TEST),
-    ".lua": LUA_TEST, ".snap": SNAPSHOT_TEST,
+    PYTHON: PYTHON_STATEMENTS,
+    RUST: RUST_TEST,
+    **dict.fromkeys(map(LanguageName, ("TypeScript", "TSX", "JavaScript")), JS_TEST),
+    LanguageName("Go"): GO_TEST,
+    LanguageName("Ruby"): RUBY_TEST,
+    LanguageName("PHP"): PHP_TEST,
+    LanguageName("Swift"): SWIFT_TEST,
+    LanguageName("Dart"): DART_TEST,
+    **dict.fromkeys(map(LanguageName, ("Java", "Kotlin", "Scala", "Groovy")), JVM_TEST),
+    LanguageName("C#"): DOTNET_TEST,
+    LanguageName("Elixir"): ELIXIR_TEST,
+    **dict.fromkeys(map(LanguageName, ("C", "C++")), NATIVE_TEST),
+    LanguageName("Shell"): SHELL_TEST,
+    LanguageName("Lua"): LUA_TEST,
+    LanguageName("Jest Snapshot"): SNAPSHOT_TEST,
 }
-COMPILED = {suffix: re.compile(pattern, re.M) for suffix, pattern in PATTERNS.items()}
-RUST_EXTS = frozenset({".rs"})
+COMPILED = {language: re.compile(pattern, re.M) for language, pattern in PATTERNS.items()}
 ASSERTING_CALLS = frozenset({"raises", "warns", "fail"})
 
 
-def _suffix(path: str) -> str:
-    return PurePath(path.lower()).suffix
+def declaring_language(path: str) -> LanguageName | None:
+    return table_language(COMPILED, path)
 
 
 def declares_tests(path: str, text: str) -> bool:
-    suffix = _suffix(path)
-    if suffix in PYTHON_EXTS:
-        return _python_declares(text)
-    if suffix in RUST_EXTS:
-        return _rust_declares(text)
-    pattern = COMPILED.get(suffix)
-    if not pattern:
+    language = declaring_language(path)
+    if language == PYTHON:
+        return _python_declares(path, text)
+    if language is None or not COMPILED[language].search(text):
         return False
-    views = code_views(path, text)
-    for match in pattern.finditer(text):
+    views = _declaration_views(path, language, text)
+    if language == RUST:
+        outside_cfg_blocks = (blanked(view, rust_cfg_test_spans(view)) for view in views)
+        return any(COMPILED[RUST].search(view) for view in outside_cfg_blocks)
+    for match in COMPILED[language].finditer(text):
         start = match.start() + len(match[0]) - len(match[0].lstrip())
         if any(view[start:start + 1].strip() for view in views):
             return True
     return False
 
 
-def _rust_declares(text: str) -> bool:
-    for block in rust_cfg_test_blocks(text):
-        text = text.replace(block, "")
-    return bool(RUST_TEST_RE.search(declaration_view(text, ".rs")))
+def unread_tests(path: str, text: str) -> int:
+    language = declaring_language(path)
+    if language is None:
+        return grammar_test_nodes(path, text)
+    if language == PYTHON or not COMPILED[language].search(text):
+        return 0
+    if _declaration_views(path, language, text):
+        return 0
+    return len(COMPILED[language].findall(text))
 
 
-def _python_declares(text: str) -> bool:
-    try:
-        tree = ast.parse(text)
-    except (SyntaxError, ValueError):
-        return bool(PYTHON_FALLBACK_RE.search(text))
-    return any(_python_test_node(node) for node in _module_statements(tree.body))
+def _declaration_views(path: str, language: LanguageName, text: str) -> tuple[str, ...]:
+    lexer = declaration_view(text, PurePath(path.lower()).suffix)
+    if language_layer.grammar_name(language) is None:
+        return (lexer,)
+    layer = language_layer.layer_for(path, language, text)
+    if layer.errors:
+        language_layer.log_reduced_precision(path, layer.language, SYNTAX_ERROR)
+        return ()
+    if not layer.precise:
+        return () if layer.reason == language_layer.PARSER_FAILED else (lexer,)
+    return (code_view(text, layer),)
+
+
+def _python_declares(path: str, text: str) -> bool:
+    if not COMPILED[PYTHON].search(text):
+        return False
+    parsed = parsed_python(text)
+    if parsed.tree is None:
+        language_layer.log_reduced_precision(path, PYTHON_GRAMMAR, parsed.gap)
+        return False
+    named = named_test_path(path)
+    return any(_python_test_node(node, named=named) for node in _module_statements(parsed.tree.body))
 
 
 def _module_statements(body: list[ast.stmt]) -> Iterator[ast.stmt]:
@@ -110,14 +147,16 @@ def _branches(node: ast.stmt) -> list[ast.stmt]:
     return nested + [statement for handler in getattr(node, "handlers", []) for statement in handler.body]
 
 
-def _python_test_node(node: ast.AST) -> bool:
+def _python_test_node(node: ast.AST, *, named: bool) -> bool:
     if isinstance(node, (ast.Import, ast.ImportFrom)):
         return any(root in PYTHON_FRAMEWORKS for root in _imported_roots(node)) or _star_import(node)
     if isinstance(node, ast.ClassDef):
         bases = {_base_name(base) for base in node.bases}
-        return node.name.startswith("Test") or bool(bases & PYTHON_CASE_BASES) or any(map(_python_test_node, node.body))
+        nested = any(_python_test_node(inner, named=named) for inner in node.body)
+        return node.name.startswith("Test") or bool(bases & PYTHON_CASE_BASES) or nested
     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-        return node.name.startswith("pytest_") or _fixture(node) or (node.name.startswith("test_") and _asserts(node))
+        test_function = node.name.startswith("test_") and (named or _asserts(node))
+        return node.name.startswith("pytest_") or _fixture(node) or test_function
     if isinstance(node, (ast.Assign, ast.AnnAssign)):
         targets = node.targets if isinstance(node, ast.Assign) else [node.target]
         return any(getattr(target, "id", "") in PYTEST_SETTINGS for target in targets)

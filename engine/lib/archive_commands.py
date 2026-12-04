@@ -5,7 +5,10 @@ import re
 from dataclasses import dataclass, field
 from typing import NamedTuple
 
-from lib.archive_members import CPIO, PATCH, TAR, ZIP, ArchiveRead
+try:
+    from .archive_members import CPIO, PATCH, TAR, ZIP, ArchiveRead
+except ImportError:
+    from archive_members import CPIO, PATCH, TAR, ZIP, ArchiveRead
 
 STDIN = "-"
 TAR_HAZARDS = ("--transform", "--xform", "--absolute-names", "--insecure", "--to-command", "--use-compress-program")

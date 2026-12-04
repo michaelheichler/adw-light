@@ -1,11 +1,15 @@
 from __future__ import annotations
 
 import copy
+from functools import cache
+from pathlib import Path
+from typing import NamedTuple
 
 try:
-    from . import config, prose_language
+    from . import config, language_index, prose_language
 except ImportError:
     import config
+    import language_index
     import prose_language
 
 MAX_CWD_CHARS = 4096
@@ -27,6 +31,7 @@ EDITABLE_KEYS = (
     "rule_gates",
     "kill_switches",
     "data_boundary",
+    *config.OWNER_KEYS,
 )
 EDITABLE_KEY_SET = frozenset(EDITABLE_KEYS)
 LEGACY_FAMILY_KEYS = frozenset(config.GATE_FAMILIES)
@@ -41,6 +46,7 @@ THRESHOLD_KEYS = ("max_rows", "list_item_cap", "prose_colon_limit")
 MAPPING_MERGE_KEYS = frozenset({
     "gates", "rule_gates", "kill_switches", "exempt_families", "data_boundary",
 })
+OWNER_LIST_KEYS = ("fixture_paths", "scratch_roots", "human_authors")
 MISSING = object()
 
 
@@ -49,6 +55,11 @@ class ConfigureError(ValueError):
     def __init__(self, code: str, message: str) -> None:
         super().__init__(message)
         self.code = code
+
+
+class LoadedPolicy(NamedTuple):
+    values: dict[str, object]
+    dropped: dict[str, str]
 
 
 def bounded_text(value: object, field: str, limit: int = MAX_VALUE_STRING_CHARS) -> str:
@@ -209,9 +220,58 @@ def _data_boundary(fields: dict[str, object]) -> None:
     fields["data_boundary"] = boundary
 
 
+@cache
+def linguist_names() -> frozenset[str]:
+    index = language_index.load_index(language_index.INDEX_PATH)
+    tables = (index.extensions, index.filenames, index.interpreters)
+    rows = (candidates for table in tables for candidates in table.values())
+    listed = {candidate.language for candidates in rows for candidate in candidates}
+    return frozenset(listed | set(index.defaults.values()) | set(index.grammars))
+
+
+def _language_overrides(fields: dict[str, object]) -> None:
+    if "language_overrides" not in fields:
+        return
+    overrides = mapping(fields["language_overrides"], "values.language_overrides")
+    names = linguist_names()
+    for pattern, language in overrides.items():
+        if type(language) is not str or language not in names:
+            message = f"language_overrides.{pattern} names no Linguist language"
+            raise ConfigureError("invalid_value", message)
+    fields["language_overrides"] = overrides
+
+
+def _owner_lists(fields: dict[str, object]) -> None:
+    for key in OWNER_LIST_KEYS:
+        if key in fields:
+            fields[key] = string_list(fields[key], f"values.{key}")
+    if "scratch_roots" in fields:
+        _expandable_roots(fields["scratch_roots"])
+
+
+def _expandable_roots(roots: object) -> None:
+    for root in roots if type(roots) is list else ():
+        try:
+            Path(root).expanduser()
+        except RuntimeError as error:
+            message = f"scratch_roots entry {root} names no known home folder"
+            raise ConfigureError("invalid_value", message) from error
+
+
+def _prose_language_list(fields: dict[str, object]) -> None:
+    if "prose_languages" not in fields:
+        return
+    listed = string_list(fields["prose_languages"], "values.prose_languages")
+    if set(listed) - set(prose_language.LANGUAGES) or len(set(listed)) != len(listed):
+        raise ConfigureError("invalid_value", "prose_languages lists en, de, or both, each once")
+    fields["prose_languages"] = listed
+
+
+_OWNER_VALIDATORS = (_language_overrides, _owner_lists, _prose_language_list)
 _VALIDATORS = (
     _checks, _thresholds, _judge_model, _baseline,
     _gates, _kill_switches, _rule_gates, _exempt_families, _data_boundary,
+    *_OWNER_VALIDATORS,
 )
 
 
@@ -295,6 +355,38 @@ def known_values(settings: object) -> dict[str, object]:
         projector = _PROJECTORS.get(key)
         result[key] = projector(fields[key]) if projector else copy.deepcopy(fields[key])
     return validate_policy_values(result)
+
+
+def owner_key_errors(values: dict[str, object]) -> dict[str, str]:
+    errors: dict[str, str] = {}
+    for key in config.OWNER_KEYS:
+        if key not in values:
+            continue
+        try:
+            for validator in _OWNER_VALIDATORS:
+                validator({key: copy.deepcopy(values[key])})
+        except ConfigureError as error:
+            errors[key] = str(error)
+    return errors
+
+
+def owner_value(key: str, value: object) -> object:
+    if key not in config.OWNER_KEYS:
+        raise ConfigureError("unknown_field", f"{key} is not an owner key")
+    fields = {key: copy.deepcopy(value)}
+    for validator in _OWNER_VALIDATORS:
+        validator(fields)
+    return fields[key]
+
+
+def try_loaded_values(settings: object) -> LoadedPolicy:
+    fields = _source_fields(settings)
+    try:
+        return LoadedPolicy(known_values(fields), {})
+    except ConfigureError:
+        dropped = owner_key_errors(fields)
+    kept = {key: value for key, value in fields.items() if key not in dropped}
+    return LoadedPolicy(known_values(kept), dropped)
 
 
 def _merged_mapping(previous: object, value: object) -> dict[str, object]:

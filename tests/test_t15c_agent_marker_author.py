@@ -248,9 +248,15 @@ class PolicyWritesThatWeakenTheAgentRuleAreSealed(unittest.TestCase):
 
 
 class SignedMarkersInTests(unittest.TestCase):
-    def test_test_without_assertion_and_a_human_signed_todo_is_denied_as_hollow(self):
-        verdict = MarkerRepo(self).write("tests/a.test.js", js_test("TODO(alice): " + BODY), agent=TEST_WRITER)
-        self.assertEqual(verdict, denied(("hollow_test", 2)))
+    def test_test_without_assertion_and_a_human_signed_todo_is_report_only_as_hollow(self):
+        """A test must verify what the code does for its client, never how it does it."""
+        repo = MarkerRepo(self)
+        verdict = repo.write("tests/a.test.js", js_test("TODO(alice): " + BODY), agent=TEST_WRITER)
+        ledger = repo.state / "ledger" / "ledger.jsonl"
+        rows = [json.loads(line) for line in ledger.read_text(encoding="utf-8").splitlines()]
+        outcomes = [row["outcome"] for row in rows if row.get("rule") == "hollow_test"]
+
+        self.assertEqual((verdict, outcomes), ((0, None, (("hollow_test", 2),)), ["would_block"]))
 
     def test_asserting_test_with_a_human_signed_todo_is_allowed(self):
         content = js_test("TODO(alice): " + BODY, "expect(run()).toBe(1);")

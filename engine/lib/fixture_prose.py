@@ -3,7 +3,6 @@ from __future__ import annotations
 import os
 import posixpath
 import re
-import subprocess
 from collections.abc import Callable, Iterable, Iterator
 from functools import lru_cache
 from pathlib import Path, PurePath, PurePosixPath
@@ -11,30 +10,33 @@ from typing import NamedTuple
 
 try:
     from . import declared_tests, git_port, test_units, tests_policy
+    from .git_errors import GitPortError, NotARepository
     from .regular_file import open_regular
 except ImportError:
     import declared_tests
     import git_port
     import test_units
     import tests_policy
+    from git_errors import GitPortError, NotARepository
     from regular_file import open_regular
 
 PROSE_SWITCH = "prose"
+OWNER_FIXTURES = "fixture_paths"
+SEARCH_LIMIT = "search_limit"
 MAX_WALKED_ENTRIES = 20000
 MAX_READ_FILES = 5000
 MAX_REFERRER_BYTES = 1024 * 1024
 MAX_TOTAL_BYTES = 16 * 1024 * 1024
-SKIPPED_FOLDERS = frozenset({"node_modules", "vendor"})
-TEST_DECLARING_EXTS = frozenset(declared_tests.COMPILED) | declared_tests.PYTHON_EXTS | declared_tests.RUST_EXTS
-FAILURES = (OSError, UnicodeError, ValueError, subprocess.SubprocessError)
+FAILURES = (OSError, UnicodeError, ValueError, GitPortError)
 
 
 class SearchLimit(Exception):
     pass
 
 
-class NotARepository(Exception):
-    pass
+class FixtureScan(NamedTuple):
+    config: dict
+    search_limited: bool
 
 
 class Source(NamedTuple):
@@ -50,11 +52,37 @@ class Reference(NamedTuple):
 
 
 def scan_config(cfg: dict, path: str | os.PathLike[str], root: str | os.PathLike[str]) -> dict:
-    return _exempted(cfg, used_fixture(os.fspath(path), os.fspath(root), disk_source))
+    return fixture_scan(cfg, path, root).config
+
+
+def fixture_scan(
+    cfg: dict, path: str | os.PathLike[str], root: str | os.PathLike[str],
+) -> FixtureScan:
+    if owner_fixtures(cfg):
+        return FixtureScan(_exempted(cfg, is_owner_fixture(cfg, path)), search_limited=False)
+    try:
+        used = _is_used_fixture(os.fspath(path), os.fspath(root), disk_source)
+    except SearchLimit:
+        return FixtureScan(cfg, search_limited=True)
+    return FixtureScan(_exempted(cfg, used), search_limited=False)
 
 
 def index_scan_config(cfg: dict, path: str | os.PathLike[str], repo: str | os.PathLike[str]) -> dict:
+    if owner_fixtures(cfg):
+        return _exempted(cfg, is_owner_fixture(cfg, path))
     return _exempted(cfg, used_fixture(os.fspath(path), os.fspath(repo), index_source))
+
+
+def owner_fixtures(cfg: dict) -> tuple[str, ...]:
+    listed = cfg.get(OWNER_FIXTURES)
+    if type(listed) is not list:
+        return ()
+    return tuple(pattern for pattern in listed if type(pattern) is str and pattern)
+
+
+def is_owner_fixture(cfg: dict, path: str | os.PathLike[str]) -> bool:
+    target = PurePath(path)
+    return any(target.match(pattern) for pattern in owner_fixtures(cfg))
 
 
 def _exempted(cfg: dict, used: bool) -> dict:
@@ -63,10 +91,17 @@ def _exempted(cfg: dict, used: bool) -> dict:
 
 def used_fixture(path: str, root: str, source: Callable[[str], Source]) -> bool:
     try:
+        return _is_used_fixture(path, root, source)
+    except SearchLimit:
+        return False
+
+
+def _is_used_fixture(path: str, root: str, source: Callable[[str], Source]) -> bool:
+    try:
         base = os.path.abspath(root)
         fixture = _fixture_path(path, base)
         return fixture is not None and _referenced(fixture, source(base))
-    except (*FAILURES, SearchLimit):
+    except FAILURES:
         return False
 
 
@@ -129,10 +164,10 @@ def _real_test(path: str, text: str) -> bool:
 
 
 def _may_hold_tests(path: str) -> bool:
-    suffix = PurePosixPath(path.lower()).suffix
-    if suffix in tests_policy.DOC_EXTS or tests_policy.in_fixture_dir(path):
+    if tests_policy.is_document(path) or tests_policy.in_fixture_dir(path):
         return False
-    return tests_policy.in_test_dir(path) or suffix in TEST_DECLARING_EXTS or test_units.language_of(path) is not None
+    declaring = declared_tests.declaring_language(path) is not None
+    return tests_policy.in_test_dir(path) or declaring or test_units.language_of(path) is not None
 
 
 def _texts(source: Source, name: str) -> Iterator[tuple[str, str]]:
@@ -152,9 +187,7 @@ def _texts(source: Source, name: str) -> Iterator[tuple[str, str]]:
 
 def _kept(path: str) -> bool:
     parts = PurePosixPath(path).parts
-    return bool(parts) and not path.endswith("/") and not any(
-        part.startswith(".") or part in SKIPPED_FOLDERS for part in parts[:-1]
-    ) and not parts[-1].startswith(".")
+    return bool(parts) and not path.endswith("/") and not parts[-1].startswith(".")
 
 
 def _readable(listing: Iterable[str]) -> list[str]:
@@ -223,6 +256,6 @@ def _walked(root: str) -> tuple[str, ...]:
 
 
 def _walkable(directory: str, name: str) -> bool:
-    if name.startswith(".") or name in SKIPPED_FOLDERS:
+    if name.startswith("."):
         return False
     return not os.path.lexists(os.path.join(directory, name, ".git"))

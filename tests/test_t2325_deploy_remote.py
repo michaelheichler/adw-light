@@ -55,9 +55,10 @@ class RemoteDeployTests(DeployCase):
                          ({PLUGIN_ID: self.tag[1:]},) * 2)
 
     def test_the_remote_codex_runs_one_adw_hook_set_from_its_own_plugin_cache(self):
+        """A test must verify what the code does for its client, never how it does it."""
         hooks = self.remote.remote_config("codex") / "hooks.json"
         cache = self.remote.remote_config("codex") / "plugins" / "cache"
-        runners = {Path(shlex.split(command)[1]).is_relative_to(cache) for _, command in hook_commands(hooks)}
+        runners = {Path(shlex.split(command)[0]).is_relative_to(cache) for _, command in hook_commands(hooks)}
         self.assertEqual((adw_hook_events(hooks), runners), (CODEX_ADW_HOOK_EVENTS, {True}))
 
     def test_the_mac_installs_the_same_tag(self):

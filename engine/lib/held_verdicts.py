@@ -77,11 +77,15 @@ def with_upheld(state: dict, entries: list[tuple[list[str], str]], live: set[str
     return {**state, UPHELD_KEY: _owned(kept + fresh, live)}
 
 
-def upheld_texts(state: dict, live: set[str], row_cap: int) -> list[str]:
+def is_readable(state: dict) -> bool:
     stored = state.get(UPHELD_KEY)
-    entries = _entries(state)
-    if stored is not None and (not isinstance(stored, list) or len(entries) < len(stored)):
+    return stored is None or (isinstance(stored, list) and len(_entries(state)) == len(stored))
+
+
+def upheld_texts(state: dict, live: set[str], row_cap: int) -> list[str]:
+    if not is_readable(state):
         return [UPHELD_UNREADABLE]
+    entries = _entries(state)
     texts = [entry["text"] for entry in entries if entry["turn_id"] == _turn(state) and live.intersection(entry["keys"])]
     return [*texts, UPHELD_OVER_BOUND] if len(live & held_keys(state)) >= row_cap else texts
 

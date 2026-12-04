@@ -4,15 +4,26 @@ import os
 import re
 from pathlib import Path
 
-from lib import git_port
-from lib.archive_commands import stdin_source, tar_read, unzip_read
-from lib.archive_members import ArchiveRead, landed_paths
-from lib.captured_output import captured_outputs
-from lib.flag_outputs import FLAG_WRITERS, flag_targets
-from lib.shell_parse import _write_path_writes
-from lib.shell_syntax import _bare, _basename, _command_word_index, _is_literal_token, _segments, _without_redirects
-from lib.temp_copies import source_key
-from lib.write_targets import _tar_extracts, _tar_to_stdout, _unzip_reads
+try:
+    from . import git_port
+    from .archive_commands import stdin_source, tar_read, unzip_read
+    from .archive_members import ArchiveRead, landed_paths
+    from .captured_output import captured_outputs
+    from .flag_outputs import FLAG_WRITERS, flag_targets
+    from .shell_parse import _write_path_writes
+    from .shell_syntax import _bare, _basename, _command_word_index, _is_literal_token, _segments, _without_redirects
+    from .temp_copies import source_key
+    from .write_targets import _tar_extracts, _tar_to_stdout, _unzip_reads
+except ImportError:
+    import git_port
+    from archive_commands import stdin_source, tar_read, unzip_read
+    from archive_members import ArchiveRead, landed_paths
+    from captured_output import captured_outputs
+    from flag_outputs import FLAG_WRITERS, flag_targets
+    from shell_parse import _write_path_writes
+    from shell_syntax import _bare, _basename, _command_word_index, _is_literal_token, _segments, _without_redirects
+    from temp_copies import source_key
+    from write_targets import _tar_extracts, _tar_to_stdout, _unzip_reads
 
 DOWNLOAD_VERBS = frozenset({"curl", "wget"})
 MAX_CLONE_FILES = 2_000

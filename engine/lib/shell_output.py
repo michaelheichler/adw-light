@@ -5,12 +5,20 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import PurePosixPath
 
-from lib.shell_parse import (
-    PIPE_OPERATORS, SHELL_C_INTERPRETERS, WRAPPER_COMMANDS,
-    _bare, _basename, _logical_lines, _payload_command_index,
-    _skip_prefixes, _tokens, _write_path_words, _write_path_writes, interpreter_invocation,
-)
-from lib.shell_syntax import _is_literal_token
+try:
+    from .shell_parse import (
+        PIPE_OPERATORS, SHELL_C_INTERPRETERS, WRAPPER_COMMANDS,
+        _bare, _basename, _logical_lines, _payload_command_index,
+        _skip_prefixes, _tokens, _write_path_words, _write_path_writes, interpreter_invocation,
+    )
+    from .shell_syntax import _is_literal_token
+except ImportError:
+    from shell_parse import (
+        PIPE_OPERATORS, SHELL_C_INTERPRETERS, WRAPPER_COMMANDS,
+        _bare, _basename, _logical_lines, _payload_command_index,
+        _skip_prefixes, _tokens, _write_path_words, _write_path_writes, interpreter_invocation,
+    )
+    from shell_syntax import _is_literal_token
 
 PYTHON_INTERPRETER_RE = re.compile(r"python(?:2|3)?(?:\.\d+)?$")
 MAX_OUTPUT_GROUP_DEPTH = 64

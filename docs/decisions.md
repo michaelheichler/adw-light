@@ -51,3 +51,36 @@ A path under ~/ that is the same on every machine, such as ~/.claude/settings.js
 ## 0.1.3.5: no guessing in ADW (owner, 2026-11-27)
 
 The owner ruled that ADW must not guess, and that the guessing parts get removed instead of fixed. ADW no longer decides who changed a file from timing windows or from before-and-after snapshots. The after-run snapshot comparison, its held rows, the after-run blocker, the explained-writer records and every release rule built on them leave the engine. Checks stay where the actor is certain: Write and Edit, shell writes whose target ADW parses, and the scan of content an agent commits. A commit of test content is not a test write. ADW blocks test writing only at the moment a non-writer writes.
+
+## A commit ADW cannot read passes with a note (owner, 2026-11-27)
+
+Since 0.1.3.5, a commit whose content ADW cannot read before it runs passes unscanned. The owner chose to let it pass with an observe-only note in the ledger. It never blocks. The note lands with the 0.1.4 work, planned in VBW (.vbw/spec.md). The old plan lives in the archive at ~/Development/archive/adw-light/scratch/release-0-1-4/guess-to-know.md.
+
+## A hook crash fails closed (2026-11-27)
+
+A hook that raises an exception never lets its gate pass. All ten hook events return a fail-closed answer when that happens.
+
+- A crashing PreToolUse denies the tool call.
+- A crashing Stop, SubagentStop or UserPromptSubmit blocks the turn.
+- A crashing PostToolUse or PostToolBatch returns an error context and a system message.
+- A crashing SessionStart or SubagentStart returns an error context.
+- A crashing PostToolUseFailure or SessionEnd returns an empty response.
+
+## A run-out budget, a limit or unreadable input reports not checked (2026-11-27)
+
+Missing knowledge does not crash the hook. A scan that exhausts its budget, a search that passes its limit, or state ADW cannot read each gets one `not_checked` ledger row. The step then continues. The reason names the cause:
+
+- `time_budget` or `size_budget`: a language file outgrew the parser time or size budget. It gets one row and ADW allows the tool call.
+- `diff_budget`: the diff against committed content reached its budget. The file gets one row, keeps no owned finding and keeps the inherited findings.
+- `search_limit`: a fixture search passed its limit. The file gets one row, and its prose findings become report-only.
+- `stop_scan_cap`: the Stop scan reached its time cap. Each unscanned file gets one row and ADW releases the turn, while files scanned before the cap keep their verdict.
+- `held_state_unreadable`: ADW could not read a held verdict, a blocker state or a journal file. It releases the turn with one row and leaves the damaged file as it is.
+- `unresolved_test_targets`: a test command names targets ADW cannot resolve. The command gets one row and ADW allows it, while a resolved test write by a non-writer still gets the test write gate.
+
+The clock decides whether a scan finishes. It never decides whether a step passes, so the same input gives the same decision on a fast clock and on an expiring one.
+
+Every such row has the same seven fields, `ts`, `session_id`, `hook`, `event`, `outcome`, `path` and `reason`, and its `event` and `outcome` both say `not_checked`. `path` names the file, or the command for `unresolved_test_targets`. The `unresolved_test_targets` row adds an eighth field, `rule`, set to `test_write_gate`, so the ledger files the skipped command under the test write gate that could not check it.
+
+## The main session edits CLAUDE.md, not a plan (2026-11-27)
+
+The owner set the same rule for CLAUDE.md line 46 (D5). A hook crash fails closed, and a run-out budget, a limit or unreadable input reports not checked and passes. Git ignores CLAUDE.md and `.claude/rules`, so no plan carries them. The main session edits CLAUDE.md on disk after this phase passes (D6).

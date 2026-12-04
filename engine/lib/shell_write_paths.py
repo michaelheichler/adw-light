@@ -10,9 +10,10 @@ try:
     from .opaque_write import inplace_edit_paths
     from .protected import UnresolvableTildePath, _literal, authorized, is_config_target, path_findings
     from .regular_file import open_regular
-    from .shell_expansion import Expansions
-    from .shell_parse import LiteralWrite, _journal_words, _redirect_paths, command_expansions, line_segments, literal_writes, write_targets
+    from .shell_expansion import EXPANSION_RE, WORD_PART_RE, Expansions
+    from .shell_parse import LiteralWrite, _bare, _journal_words, _redirect_paths, command_expansions, line_segments, literal_writes, write_targets
     from .shell_self_protection import _is_mutating, _segment_cwds, _session_path
+    from .shell_text import _closing_paren, shell_tokens
     from .shell_test_targets import OUTER_START, Scope, gated_paths
     from .temp_scope import command_targets, joined_paths, landing_directories, trusted_directory
     from .write_shape import shaped_write_findings
@@ -23,14 +24,17 @@ except ImportError:
     from opaque_write import inplace_edit_paths
     from protected import UnresolvableTildePath, _literal, authorized, is_config_target, path_findings
     from regular_file import open_regular
-    from shell_expansion import Expansions
-    from shell_parse import LiteralWrite, _journal_words, _redirect_paths, command_expansions, line_segments, literal_writes, write_targets
+    from shell_expansion import EXPANSION_RE, WORD_PART_RE, Expansions
+    from shell_parse import LiteralWrite, _bare, _journal_words, _redirect_paths, command_expansions, line_segments, literal_writes, write_targets
     from shell_self_protection import _is_mutating, _segment_cwds, _session_path
+    from shell_text import _closing_paren, shell_tokens
     from shell_test_targets import OUTER_START, Scope, gated_paths
     from temp_scope import command_targets, joined_paths, landing_directories, trusted_directory
     from write_shape import shaped_write_findings
     from write_targets import generated_paths, protected_mutation_targets
 
+REDIRECT_HEAD_RE = re.compile(r"\d*(?:>>|>\||<>|>)[ \t]*")
+WORD_TAIL_RE = re.compile(r"[^\s;&|()<>]*")
 
 def target_findings(command: str, config: dict | None = None, home: str | os.PathLike[str] | None = None, cwd: str | os.PathLike[str] | None = None) -> list[dict]:
     if not command or authorized(config):
@@ -129,7 +133,69 @@ def write_paths(
         path for segment, folders in zip(segments, directories)
         for path in joined_paths(_destinations(segment, expansions), folders)
     ]
-    return redirected + [target for path in inplace_edit_paths(command) for target in command_targets(path, command, cwd)]
+    edited = (_edited_path(word, expansions) for word in inplace_edit_paths(command))
+    known = (path for path in edited if path is not None)
+    landed = (target for path in known for target in command_targets(path, command, cwd))
+    return [*redirected, *landed]
+
+
+def unexpanded_write_targets(command: str, cwd: str | os.PathLike[str] | None = None) -> list[str]:
+    expansions = command_expansions(command, cwd)
+    spelled = _substituted_redirect_words(command)
+    journaled = (word for segment in line_segments(command) for word, _ in _journal_words(segment))
+    words = [*(_spelled(word, spelled) for word in journaled), *inplace_edit_paths(command)]
+    unproven = (word for word in words if _is_unproven(word, expansions))
+    return list(dict.fromkeys(_bare(word) for word in unproven))
+
+
+def _substituted_redirect_words(command: str) -> list[str]:
+    words = []
+    for token in shell_tokens(command):
+        match = token.match
+        substituted = command.startswith("$(", token.end - 1)
+        if match is None or match.lastgroup != "redirect" or not substituted:
+            continue
+        head = REDIRECT_HEAD_RE.match(match.group())
+        if head is not None:
+            start = match.start() + head.end()
+            words.append(command[start:_substitution_end(command, token.end)])
+    return words
+
+
+def _substitution_end(command: str, opened: int) -> int:
+    end = opened
+    while command.startswith("(", end):
+        end = _closing_paren(command, end + 1) + 1
+        tail = WORD_TAIL_RE.match(command, end)
+        end = end if tail is None else tail.end()
+    return end
+
+
+def _spelled(word: str, spelled: list[str]) -> str:
+    if not word.endswith("$") or _bare(word) != word:
+        return word
+    whole = next((candidate for candidate in spelled if candidate.startswith(word)), word)
+    if whole in spelled:
+        spelled.remove(whole)
+    return whole
+
+
+def _is_unproven(word: str, expansions: Expansions) -> bool:
+    return _has_unquoted_expansion(word) and expansions.path(word) is None
+
+
+def _edited_path(word: str, expansions: Expansions) -> str | None:
+    path = expansions.path(word)
+    if path is not None or _has_unquoted_expansion(word):
+        return path
+    return _bare(word)
+
+
+def _has_unquoted_expansion(word: str) -> bool:
+    parts = WORD_PART_RE.finditer(word)
+    texts = (part.group(2) if part.group(2) is not None else part.group(4) for part in parts)
+    escapes = (match.group(1) for text in texts if text for match in EXPANSION_RE.finditer(text))
+    return any(escape is None for escape in escapes)
 
 
 def _destinations(segment: list[str], expansions: Expansions) -> list[str]:

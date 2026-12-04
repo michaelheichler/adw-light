@@ -101,7 +101,10 @@ class HardCodedPathGate(unittest.TestCase):
         }
         earlier = self.reports()
         call = subprocess.run(
-            [sys.executable, "-ISB", str(PROJECT / "adw_light.py"), "PreToolUse", "--state-dir", str(self.state)],
+            [
+                sys.executable, "-ISB", str(PROJECT / "adw_light.py"), "PreToolUse",
+                "--host", "claude", "--state-dir", str(self.state),
+            ],
             input=json.dumps(payload), text=True, capture_output=True, check=True,
             env={"HOME": str(self.root / "home"), "PATH": os.environ.get("PATH", ""), "USER": user},
         )

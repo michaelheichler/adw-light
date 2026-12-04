@@ -6,15 +6,17 @@ import re
 import subprocess
 import sys
 import time
+from collections.abc import Iterator
 from contextlib import contextmanager
+from contextvars import ContextVar
 from functools import lru_cache
 from importlib import import_module, metadata
-from pathlib import Path, PurePath
+from pathlib import Path
 from types import ModuleType
 from typing import Any, Protocol
 
 try:
-    from . import config_roots
+    from . import config_roots, language_index
     from .language_model import (
         PYTHON,
         CodeUnit,
@@ -31,6 +33,7 @@ try:
     from .path_policy import real_path
 except ImportError:
     import config_roots
+    import language_index
     from language_model import (
         PYTHON,
         CodeUnit,
@@ -152,16 +155,10 @@ DOWNLOAD_PENDING = "download_pending"
 PARSER_FAILED = "parser_failed"
 SIZE_BUDGET = "size_budget"
 TIME_BUDGET = "time_budget"
-GRAMMARS = {
-    ".js": "javascript", ".jsx": "javascript", ".mjs": "javascript", ".cjs": "javascript",
-    ".ts": "typescript", ".mts": "typescript", ".cts": "typescript", ".tsx": "tsx",
-    ".go": "go", ".rs": "rust", ".java": "java", ".kt": "kotlin", ".kts": "kotlin",
-    ".swift": "swift", ".rb": "ruby", ".php": "php", ".sh": "bash", ".bash": "bash",
-    ".zsh": "bash", ".bats": "bash", ".c": "c", ".h": "c", ".cc": "cpp", ".cpp": "cpp",
-    ".cxx": "cpp", ".hpp": "cpp", ".hh": "cpp", ".cs": "csharp", ".scala": "scala",
-    ".lua": "lua", ".dart": "dart", ".ex": "elixir", ".exs": "elixir",
-}
-PYTHON_SUFFIXES = frozenset({".py", ".pyi"})
+BUDGET_REASONS = frozenset({SIZE_BUDGET, TIME_BUDGET})
+NO_GRAMMAR = "no_grammar"
+PYTHON_NAME = language_index.LanguageName("Python")
+PROGRAMMING = "programming"
 
 
 def _fetch_timeout() -> float:
@@ -179,7 +176,9 @@ class _Parser(Protocol):
     def parse(self, source: bytes, /) -> Any: ...
 
 
-_logged: set[tuple[str, str, str]] = set()
+_logged: set[tuple[str, ...]] = set()
+_borrowed_sites: set[Path] = set()
+_run_outs: ContextVar[set[str] | None] = ContextVar("budget_run_outs", default=None)
 
 
 class _Budget:
@@ -222,8 +221,48 @@ def own_budget(chars: int, deadline: float):
 
 
 def language_of(path: str) -> str | None:
-    suffix = PurePath(path.lower()).suffix
-    return PYTHON if suffix in PYTHON_SUFFIXES else GRAMMARS.get(suffix)
+    resolution = language_index.resolve(path)
+    if resolution.kind is not language_index.Kind.CODE:
+        return None
+    return resolution.language if resolution.language in _layered_languages() else None
+
+
+def grammar_name(language_name: str) -> str | None:
+    grammar = _grammar_table().get(language_index.LanguageName(language_name))
+    if grammar is None and language_name in grammar_names():
+        return language_name
+    return grammar
+
+
+@lru_cache(maxsize=1)
+def _grammar_table() -> dict[str, str]:
+    return dict(language_index.load_index(language_index.INDEX_PATH).grammars)
+
+
+@lru_cache(maxsize=1)
+def _layered_languages() -> frozenset[str]:
+    index = language_index.load_index(language_index.INDEX_PATH)
+    tables = (index.extensions, index.filenames, index.interpreters)
+    programming = {
+        candidate.language
+        for table in tables for candidates in table.values() for candidate in candidates
+        if candidate.linguist_type == PROGRAMMING
+    }
+    return frozenset(programming.intersection(_grammar_table()))
+
+
+@lru_cache(maxsize=1)
+def grammar_names() -> frozenset[str]:
+    return frozenset(_grammar_table().values())
+
+
+def grammar_parser(grammar: str) -> tuple[_Parser | None, str]:
+    return _parser(grammar, config_roots.grammar_cache_root())
+
+
+def highlights_query(grammar: str) -> str | None:
+    pack = _pack()
+    return None if pack is None else pack.get_highlights_query(grammar)
 
 
 def pins() -> dict[str, str]:
@@ -231,21 +270,41 @@ def pins() -> dict[str, str]:
     return {name.strip(): version.strip() for name, _, version in rows if version}
 
 
+@contextmanager
+def run_out_watch() -> Iterator[set[str]]:
+    outer = _run_outs.get()
+    reasons: set[str] = set()
+    token = _run_outs.set(reasons)
+    try:
+        yield reasons
+    finally:
+        _run_outs.reset(token)
+        if outer is not None:
+            outer.update(reasons)
+
+
 def layer_for(path: str, language: str, text: str) -> Layer:
     layer = parse(language, text, config_roots.grammar_cache_root())
-    if not layer.precise:
-        log_reduced_precision(path, language, layer.reason)
+    if layer.precise:
+        return layer
+    if layer.reason in BUDGET_REASONS:
+        _note_run_out(path, layer.reason)
+    else:
+        log_reduced_precision(path, grammar_name(language) or language, layer.reason)
     return layer
 
 
 @lru_cache(maxsize=8)
 def parse(language: str, text: str, cache_root: Path) -> Layer:
-    if language == PYTHON:
+    grammar = grammar_name(language)
+    if grammar is None:
+        return lexer_layer(language, NO_GRAMMAR)
+    if grammar == PYTHON:
         return python_layer(text)
-    parser, reason = _parser(language, cache_root)
+    parser, reason = _parser(grammar, cache_root)
     if parser is None:
-        return lexer_layer(language, reason)
-    return _budgeted_layer(language, text, cache_root)
+        return lexer_layer(grammar, reason)
+    return _budgeted_layer(grammar, text, cache_root)
 
 
 def _budgeted_layer(language: str, text: str, cache_root: Path) -> Layer:
@@ -265,16 +324,24 @@ def _budgeted_layer(language: str, text: str, cache_root: Path) -> Layer:
 
 
 def outline_for(path: str, language: str, text: str) -> Outline | None:
-    if language == PYTHON:
+    grammar = grammar_name(language)
+    if grammar in (None, PYTHON):
         return None
     layer = layer_for(path, language, text)
     if not layer.precise:
         return None
     try:
-        return Outline(_outline(language, text, config_roots.grammar_cache_root()), bool(layer.errors))
+        return Outline(_outline(grammar, text, config_roots.grammar_cache_root()), bool(layer.errors))
     except Exception:
-        log_reduced_precision(path, language, PARSER_FAILED)
+        log_reduced_precision(path, grammar, PARSER_FAILED)
         return None
+
+
+def syntax_tree(language: str, text: str) -> Any:
+    grammar = grammar_name(language)
+    if grammar is None:
+        raise LookupError(NO_GRAMMAR)
+    return _syntax_tree(grammar, text, config_roots.grammar_cache_root())
 
 
 @lru_cache(maxsize=4)
@@ -292,13 +359,36 @@ def _outline(language: str, text: str, cache_root: Path) -> tuple[Shape, ...]:
     return tuple(sorted(walk.shapes, key=lambda shape: (shape.start, -shape.end)))
 
 
-def log_reduced_precision(path: str, language: str, reason: str) -> None:
-    key = (str(real_path(path)), language, reason)
-    if key in _logged:
-        return
+def _is_first_note(path: str, *labels: str) -> bool:
+    key = (str(real_path(path)), *labels)
+    is_first = key not in _logged
     _logged.add(key)
+    return is_first
+
+
+def _sibling(name: str) -> ModuleType:
+    return import_module(__package__ + "." + name if __package__ else name)
+
+
+def _note_run_out(path: str, reason: str) -> None:
+    reasons = _run_outs.get()
+    if reasons is not None:
+        reasons.add(reason)
+    if not _is_first_note(path, reason):
+        return
     try:
-        reporting = import_module(__package__ + ".reporting" if __package__ else "reporting")
+        recorder = _sibling("not_checked")
+    except ImportError as error:
+        sys.stderr.write(f"ADW Lite left {path} unchecked ({reason}): {error}\n")
+        return
+    recorder.record_not_checked("language_layer", path, reason)
+
+
+def log_reduced_precision(path: str, language: str, reason: str) -> None:
+    if not _is_first_note(path, language, reason):
+        return
+    try:
+        reporting = _sibling("reporting")
         reporting.append_row({
             "ts": reporting.now_iso(), "hook": "language_layer", "event": "reduced_precision",
             "path": path, "language": language, "reason": reason,
@@ -326,6 +416,11 @@ def _load_parser(language: str, cache_root: Path) -> tuple[_Parser | None, str]:
 
 
 def _pack() -> ModuleType | None:
+    pack = _imported_pack()
+    return None if pack is None or _is_borrowed(pack) else pack
+
+
+def _imported_pack() -> ModuleType | None:
     try:
         return import_module(PACK)
     except ImportError:
@@ -334,10 +429,20 @@ def _pack() -> ModuleType | None:
     if site is None:
         return None
     sys.path.append(str(site))
+    _borrowed_sites.add(site.resolve())
     try:
         return import_module(PACK)
     except ImportError:
         return None
+
+
+def _is_borrowed(pack: ModuleType) -> bool:
+    origin = getattr(pack, "__file__", None)
+    if origin is None:
+        return False
+    pack_site = Path(origin).resolve().parents[1]
+    site = _environment_site()
+    return pack_site in _borrowed_sites and (site is None or site.resolve() != pack_site)
 
 
 def _environment_site() -> Path | None:
@@ -371,9 +476,8 @@ def _grammar_state(pack: ModuleType, cache: Path, language: str) -> str:
     except Exception:
         return DOWNLOAD_FAILED
     marker = cache / "failed" / language
-    if _recent(marker):
+    if _recent(marker) or not _mark(marker):
         return DOWNLOAD_FAILED
-    _mark(marker)
     reason = _fetch(pack, cache, language)
     if not reason and language in pack.downloaded_languages():
         _clear(marker)
@@ -395,12 +499,13 @@ def _clear(marker: Path) -> None:
         return
 
 
-def _mark(marker: Path) -> None:
+def _mark(marker: Path) -> bool:
     try:
         marker.parent.mkdir(parents=True, exist_ok=True)
         marker.touch()
     except OSError:
-        return
+        return False
+    return True
 
 
 def _fetch(pack: ModuleType, cache: Path, language: str) -> str:

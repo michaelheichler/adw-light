@@ -5,44 +5,46 @@ import re
 from pathlib import Path
 from typing import NamedTuple
 
-from lib.archive_commands import STDIN
-from lib.archive_members import ArchiveRead, landed_paths
-from lib.folder_trees import recursive_operands, scratch_tree_directory
-from lib.git_globs import removed_paths, tree_paths
-from lib.incoming_paths import missing_stash
-from lib.payloads import resolved_path
-from lib.shell_expansion import Expansions, Tree
-from lib.shell_parse import (
-    _bare,
-    _basename,
-    _command_word_index,
-    command_expansions,
-    line_segments,
-)
-from lib.shell_syntax import _without_redirects
-from lib.temp_scope import (
-    Directories,
-    _changes_directory,
-    joined_paths,
-    landing_directories,
-    segment_directories,
-)
-from lib.test_units import language_of
-from lib.tests_policy import (
-    is_test_path,
-    outside_project,
-    project_root,
-    temp_scratch_repo,
-    untracked_scratch,
-)
-from lib.write_targets import (
-    GatedTargets,
-    GitLookup,
-    _git_base,
-    gated_test_targets,
-    mutation_targets,
-    unknown_targets,
-)
+try:
+    from .archive_commands import STDIN
+    from .archive_members import ArchiveRead, landed_paths
+    from .folder_trees import recursive_operands, scratch_tree_directory
+    from .git_globs import removed_paths, tree_paths
+    from .incoming_paths import missing_stash
+    from .payloads import resolved_path
+    from .shell_expansion import Expansions, Tree
+    from .shell_parse import _bare, _basename, _command_word_index, command_expansions, line_segments
+    from .shell_syntax import _without_redirects
+    from .temp_scope import (
+        Directories, _changes_directory, joined_paths, landing_directories, segment_directories,
+    )
+    from .test_units import language_of
+    from .tests_policy import (
+        is_test_path, outside_project, project_root, temp_scratch_repo, untracked_scratch,
+    )
+    from .write_targets import (
+        GatedTargets, GitLookup, _git_base, gated_test_targets, mutation_targets, unknown_targets,
+    )
+except ImportError:
+    from archive_commands import STDIN
+    from archive_members import ArchiveRead, landed_paths
+    from folder_trees import recursive_operands, scratch_tree_directory
+    from git_globs import removed_paths, tree_paths
+    from incoming_paths import missing_stash
+    from payloads import resolved_path
+    from shell_expansion import Expansions, Tree
+    from shell_parse import _bare, _basename, _command_word_index, command_expansions, line_segments
+    from shell_syntax import _without_redirects
+    from temp_scope import (
+        Directories, _changes_directory, joined_paths, landing_directories, segment_directories,
+    )
+    from test_units import language_of
+    from tests_policy import (
+        is_test_path, outside_project, project_root, temp_scratch_repo, untracked_scratch,
+    )
+    from write_targets import (
+        GatedTargets, GitLookup, _git_base, gated_test_targets, mutation_targets, unknown_targets,
+    )
 
 OUTER_START: tuple[str, ...] = (".",)
 MAX_JUDGED_FILES = 2_000
@@ -70,6 +72,7 @@ def reachable_directories(command: str, cwd: Path) -> Directories:
 
 def gated_paths(
     command: str, scope: Scope, *, landed: bool = False, staged: set[str] | None = None,
+    unnamed: set[str] | None = None,
 ) -> list[str]:
     expansions = command_expansions(command, scope.cwd)
     segments = line_segments(command)
@@ -78,6 +81,8 @@ def gated_paths(
     paths: list[str] = []
     for position, (segment, folders) in enumerate(zip(segments, places)):
         gated = gated_test_targets(segment, expansions)
+        if gated.unresolved and unnamed is not None:
+            unnamed.add(command)
         lookups = scope.outer and all(map(_changes_directory, segments[:position]))
         indexed = gated._replace(indexable=gated.indexable and lookups)
         named = _segment_paths(segment, expansions, gated, folders, scope.cwd)

@@ -24,7 +24,11 @@ DENY = "deny"
 
 
 def referring_test(reference):
-    return f'def test_loads_the_fixture():\n    assert load("{reference}")\n'
+    return (
+        "def test_loads_the_fixture():\n"
+        '    """A test must verify what the code does for its client, never how it does it."""\n'
+        f'    assert load("{reference}")\n'
+    )
 
 
 def untracked(files):

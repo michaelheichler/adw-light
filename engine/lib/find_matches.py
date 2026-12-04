@@ -9,8 +9,12 @@ import time
 from collections.abc import Callable
 from typing import NamedTuple
 
-from .shell_syntax import _basename, _command_word_index, _without_redirects
-from .xargs_feed import FED_VERBS
+try:
+    from .shell_syntax import _basename, _command_word_index, _without_redirects
+    from .xargs_feed import FED_VERBS
+except ImportError:
+    from shell_syntax import _basename, _command_word_index, _without_redirects
+    from xargs_feed import FED_VERBS
 
 MAX_ENTRIES = 20_000
 MAX_MATCHES = 1_000

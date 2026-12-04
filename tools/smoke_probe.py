@@ -22,6 +22,7 @@ JEST_CASE = (
     "}});\n\n"
 )
 BIG_TEST = "".join(JEST_CASE.format(n=n) for n in range(3_500))
+TRACKED_TEXT = "x\n" * 1_100_000
 SIZE_BUDGET = "size_budget"
 RUN_SECONDS = 60
 STOP_SECONDS = 8
@@ -70,12 +71,11 @@ def run_case(root: Path, home: Path, event: str, body: dict, *, tracked: str = "
 
 def tracked_stop(root: Path, home: Path, python: str) -> str | None:
     path = home / "project" / "tracked.md"
-    path.write_text("Short text.\n", encoding="utf-8")
-    write = {"tool_name": "Write", "tool_input": {"file_path": str(path), "content": "Short text.\n"}}
+    path.write_text(TRACKED_TEXT, encoding="utf-8")
+    write = {"tool_name": "Write", "tool_input": {"file_path": str(path), "content": TRACKED_TEXT}}
     problem = run_case(root, home, "PostToolUse", write, python=python)
     if problem:
         return problem
-    path.write_bytes(b"x\n" * 1_100_000)
     return run_case(root, home, "Stop", {}, tracked=path.name, python=python)
 
 

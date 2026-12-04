@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "ADW_CODEX_HOOK=1 \"__SKILL_DIR__\"/hooks/run.sh SessionStart",
+            "command": "\"__SKILL_DIR__\"/hooks/run.sh SessionStart --host codex",
             "timeout": 10
           }
         ]
@@ -17,7 +17,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "ADW_CODEX_HOOK=1 \"__SKILL_DIR__\"/hooks/run.sh UserPromptSubmit",
+            "command": "\"__SKILL_DIR__\"/hooks/run.sh UserPromptSubmit --host codex",
             "timeout": 10
           }
         ]
@@ -26,7 +26,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "ADW_CODEX_HOOK=1 \"__SKILL_DIR__\"/hooks/adw-config UserPromptSubmit",
+            "command": "\"__SKILL_DIR__\"/hooks/adw-config UserPromptSubmit --host codex",
             "timeout": 10
           }
         ]
@@ -37,7 +37,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "ADW_CODEX_HOOK=1 \"__SKILL_DIR__\"/hooks/run.sh PreToolUse",
+            "command": "\"__SKILL_DIR__\"/hooks/run.sh PreToolUse --host codex",
             "timeout": 10
           }
         ]
@@ -49,7 +49,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "ADW_CODEX_HOOK=1 \"__SKILL_DIR__\"/hooks/run.sh PostToolUse",
+            "command": "\"__SKILL_DIR__\"/hooks/run.sh PostToolUse --host codex",
             "timeout": 10
           }
         ]
@@ -60,7 +60,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "ADW_CODEX_HOOK=1 \"__SKILL_DIR__\"/hooks/run.sh SubagentStart",
+            "command": "\"__SKILL_DIR__\"/hooks/run.sh SubagentStart --host codex",
             "timeout": 10
           }
         ]
@@ -71,7 +71,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "ADW_CODEX_HOOK=1 \"__SKILL_DIR__\"/hooks/run.sh SubagentStop",
+            "command": "\"__SKILL_DIR__\"/hooks/run.sh SubagentStop --host codex",
             "timeout": 10
           }
         ]
@@ -82,7 +82,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "ADW_CODEX_HOOK=1 \"__SKILL_DIR__\"/hooks/run.sh Stop",
+            "command": "\"__SKILL_DIR__\"/hooks/run.sh Stop --host codex",
             "timeout": 10
           }
         ]
@@ -93,7 +93,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "ADW_CODEX_HOOK=1 \"__SKILL_DIR__\"/hooks/run.sh SessionEnd",
+            "command": "\"__SKILL_DIR__\"/hooks/run.sh SessionEnd --host codex",
             "timeout": 3
           }
         ]

@@ -52,6 +52,19 @@ class TurnSurvivalRegressions(unittest.TestCase):
     def stop(self, **extra):
         return self.hook("Stop", last_assistant_message="Done.", **extra)
 
+    def not_checked_rows(self, reason):
+        ledger = self.state / "ledger" / "ledger.jsonl"
+        rows = [
+            json.loads(line)
+            for line in ledger.read_text(encoding="utf-8").splitlines()
+            if line
+        ]
+        return [
+            (row.get("path"), row.get("event"), row.get("outcome"), row.get("reason"))
+            for row in rows
+            if row.get("reason") == reason
+        ]
+
     def test_post_tool_use_with_huge_bash_stdout_answers_with_json_at_exit_zero(self):
         call = self.call("PostToolUse", tool_name="Bash", tool_use_id="bash-1",
                          tool_input={"command": "cat build.log"},
@@ -105,17 +118,25 @@ class TurnSurvivalRegressions(unittest.TestCase):
 
         self.assertNotIn("decision", self.stop())
 
-    def test_subagent_findings_block_the_parent_stop(self):
+    def test_subagent_findings_note_the_parent_and_block_the_subagent_stop(self):
+        """A test must verify what the code does for its client, never how it does it."""
         path = self.flagged_file("subagent-notes.md")
         self.post_write(path, agent_id="helper-agent")
 
-        stop = self.stop()
+        parent = self.stop()
+        subagent = self.hook(
+            "SubagentStop", agent_id="helper-agent", last_assistant_message="Done."
+        )
+        location = f"{path.name}:{line_of(FLAGGED_PROSE, FLAGGED_WORD)}"
 
-        self.assertEqual("block", stop["decision"])
-        self.assertIn("helper-agent:", stop["reason"])
-        self.assertIn(f"{path.name}:{line_of(FLAGGED_PROSE, FLAGGED_WORD)}", stop["reason"])
+        self.assertNotIn("decision", parent)
+        self.assertIn("helper-agent:", parent["systemMessage"])
+        self.assertIn(path.name, parent["systemMessage"])
+        self.assertEqual("block", subagent["decision"])
+        self.assertIn(location, subagent["reason"])
 
     def test_stop_with_a_huge_tracked_file_answers_in_budget_and_keeps_unreached_paths(self):
+        """A test must verify what the code does for its client, never how it does it."""
         env = {**os.environ, "ADW_MAX_SCAN_BYTES": "3000000"}
         big = self.root / "big.md"
         big.write_text("We utilize this tool for the build. The cache warms up.\n" * 40_000, encoding="utf-8")
@@ -126,14 +147,19 @@ class TurnSurvivalRegressions(unittest.TestCase):
         started = time.monotonic()
         first = self.call("Stop", env=env, last_assistant_message="Done.")
         elapsed = time.monotonic() - started
+        first_stop = json.loads(first.stdout)
+        skipped = self.not_checked_rows("stop_scan_cap")
         second = self.hook("Stop", env=env, last_assistant_message="Done.")
 
-        first_stop = json.loads(first.stdout)
+        expected_skipped = [
+            (str(big), "not_checked", "not_checked", "stop_scan_cap"),
+            (str(small), "not_checked", "not_checked", "stop_scan_cap"),
+        ]
         location = f"{small.name}:{line_of(FLAGGED_PROSE, FLAGGED_WORD)}"
         self.assertLess(elapsed, 8.0)
-        self.assertEqual("block", first_stop["decision"])
-        self.assertIn(small.name, first_stop["reason"])
-        self.assertNotIn(location, first_stop["reason"])
+        self.assertNotIn("decision", first_stop)
+        self.assertCountEqual(expected_skipped, skipped)
+        self.assertEqual("block", second["decision"])
         self.assertIn(location, second["reason"])
 
     def test_report_named_by_a_pending_blocker_survives_pruning(self):

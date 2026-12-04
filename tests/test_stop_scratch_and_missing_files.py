@@ -9,7 +9,7 @@ PROJECT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT))
 sys.path.insert(0, str(PROJECT / "engine"))
 
-from lib import blocker_state, end_turn
+from lib import blocker_state, end_turn, own_writes
 from lib.config import payload_hook_config
 
 EXPIRED = 0.0
@@ -53,6 +53,7 @@ class StopScopeCases:
     def track(self, payload, agent, paths):
         cfg = payload_hook_config({"state_root": str(self.state)}, payload)
         blocker_state.touch_paths(blocker_state.BlockerScope(payload["session_id"], agent, str(self.state)), paths)
+        own_writes.note_written(payload["session_id"], agent, paths, self.state)
         return cfg
 
     def outcome(self, paths, until, cwd=None):
@@ -82,14 +83,14 @@ class StopScopeCases:
         """Observable behavior is an operation or a state that helps a client reach one of its goals."""
         outcome = self.outcome([str(self.missing), str(self.notes)], EXPIRED)
 
-        self.assertIn(self.notes.name, outcome.reason)
-        self.assertNotIn(MISSING_NAME, outcome.reason)
+        self.assertIn(self.notes.name, outcome.notice)
+        self.assertNotIn(MISSING_NAME, outcome.notice)
 
     def test_real_project_file_named_null_stays_in_the_timeout_notice(self):
         """Write a unit test for domain logic and algorithms."""
         outcome = self.outcome([str(self.real_null)], EXPIRED)
 
-        self.assertIn(MISSING_NAME, outcome.reason)
+        self.assertIn(MISSING_NAME, outcome.notice)
 
 
 class StopSkipsScratchAndMissingFiles(StopScopeCases, unittest.TestCase):
@@ -100,8 +101,8 @@ class StopSkipsScratchAndMissingFiles(StopScopeCases, unittest.TestCase):
 
         outcome = end_turn.foreign_outcome(payload, cfg, "", until=EXPIRED)
 
-        self.assertIn(self.notes.name, outcome.reason)
-        self.assertNotIn(MISSING_NAME, outcome.reason)
+        self.assertIn(self.notes.name, outcome.notice)
+        self.assertNotIn(MISSING_NAME, outcome.notice)
 
 
 class SubagentStopSkipsScratchAndMissingFiles(StopScopeCases, unittest.TestCase):

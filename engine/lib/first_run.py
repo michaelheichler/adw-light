@@ -7,15 +7,19 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Iterable
-from pathlib import Path
+from collections.abc import Iterable, Iterator
+from itertools import islice
+from pathlib import Path, PurePosixPath
 
 try:
-    from . import config_roots
-    from .language_layer import GRAMMARS, PYTHON, REQUIREMENTS, language_of, pins
+    from . import config_roots, git_port
+    from .git_errors import GitPortError
+    from .language_layer import PYTHON, REQUIREMENTS, grammar_name, grammar_names, language_of, pins
 except ImportError:
     import config_roots
-    from language_layer import GRAMMARS, PYTHON, REQUIREMENTS, language_of, pins
+    import git_port
+    from git_errors import GitPortError
+    from language_layer import PYTHON, REQUIREMENTS, grammar_name, grammar_names, language_of, pins
 
 PLUGIN_ROOT_ENV = "CLAUDE_PLUGIN_ROOT"
 PYTHON_ENV = "ADW_PYTHON"
@@ -27,7 +31,7 @@ ENTRY = Path(__file__).resolve().parents[1] / "setup_env.py"
 PYTHON_FLOOR = (3, 11)
 PYTHON_NAMES = ("python3", *(f"python3.{minor}" for minor in range(11, 21)))
 PYTHON_DIRS = ("/opt/homebrew/bin", "/usr/local/bin", "/usr/bin")
-SKIPPED_DIRS = frozenset({"node_modules", "vendor", "venv", "__pycache__", "target", "build", "dist"})
+GIT_DATA_DIR = ".git"
 SCAN_LIMIT = 5000
 PROBE_SECONDS = 5
 PIP_SECONDS = 1800
@@ -43,22 +47,38 @@ SOURCE = "source"
 VERSION_PROBE = "import sys; print(sys.version_info[0], sys.version_info[1])"
 TEXT_FIELDS = ("status", "reason", "python", "version", "build")
 LIST_FIELDS = ("grammars", "requested", "fetched")
-GRAMMAR_NAMES = frozenset(GRAMMARS.values())
+GRAMMAR_NAMES = grammar_names()
 
 
 def project_languages(project: Path) -> tuple[str, ...]:
-    found: set[str] = set()
+    found = {grammar for name in _project_file_names(project) if (grammar := _grammar_of(name))}
+    return tuple(sorted(found))
+
+
+def _grammar_of(name: str) -> str | None:
+    language = language_of(name)
+    return None if language is None else grammar_name(language)
+
+
+def _project_file_names(project: Path) -> Iterator[str]:
+    try:
+        listed = git_port.view().disk_paths(project) or []
+    except GitPortError:
+        return _walked_file_names(project)
+    return islice((PurePosixPath(path).name for path in listed), SCAN_LIMIT)
+
+
+def _walked_file_names(project: Path) -> Iterator[str]:
     pending = [project]
     seen = 0
     while pending and seen < SCAN_LIMIT:
         for entry in _entries(pending.pop()):
             seen += 1
             if entry.is_dir(follow_symlinks=False):
-                if not entry.name.startswith(".") and entry.name not in SKIPPED_DIRS:
+                if entry.name != GIT_DATA_DIR:
                     pending.append(Path(entry.path))
-            elif language := language_of(entry.name):
-                found.add(language)
-    return tuple(sorted(found))
+            else:
+                yield entry.name
 
 
 def _entries(folder: Path) -> list[os.DirEntry[str]]:

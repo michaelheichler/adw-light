@@ -2,7 +2,10 @@ from __future__ import annotations
 
 from typing import NamedTuple
 
-from .shell_text import ShellToken, _normalize_ansi_c_quotes, _substitutions, shell_tokens
+try:
+    from .shell_text import ShellToken, _normalize_ansi_c_quotes, _substitutions, shell_tokens
+except ImportError:
+    from shell_text import ShellToken, _normalize_ansi_c_quotes, _substitutions, shell_tokens
 
 SKIPPED = frozenset({"continuation", "comment"})
 SUBSTITUTING = frozenset({"double", "backtick"})

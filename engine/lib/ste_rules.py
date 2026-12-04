@@ -46,7 +46,7 @@ DET = {'a', 'an', 'the', 'this', 'that', 'these', 'those', 'its', 'their', 'your
 PREP = {'to', 'for', 'with', 'about', 'on', 'of', 'into', 'onto', 'upon', 'at', 'by', 'from', 'in', 'than'}
 OBJECT = {'it', 'them', 'him', 'her', 'us', 'me', 'this', 'that'}
 COMPOUND = {'to', 'of', 'from', 'in', 'at', 'by', 'than'}
-EXEMPT = re.compile(r'circl\w* back|carr(?:y|ies|ied|ying) out|turn(?:s|ed)? out')
+EXEMPT = re.compile(r'circl\w* back|carr(?:y|ies|ied|ying) out|turn(?:s|ed)? out|default(?:s|ed)? off')
 NOMINAL = re.compile(r'\b(?:perform(?:s|ed|ing)?|conduct(?:s|ed|ing)?|carr(?:y|ies|ied|ying) out)\s+(?:a|an|the)\s+\w+(?:tion|sion|ment|ance|ence|ysis)\s+of\b', re.IGNORECASE)
 MARKETING = re.compile(r'\b(?:seamless(?:ly)?|robust(?:ly)?|cutting-edge|effortless(?:ly)?|blazing[- ]fast|world-class|state-of-the-art|game-chang(?:ing|er))\b', re.IGNORECASE)
 PREDICATE = re.compile(r'\b(?:is|are|was|were|as)\s+(?:the\s+)?(?:[a-z]+est|most\s+[a-z]+|best|worst)\b(?=\s*(?:[.,;:!?)]|$))')

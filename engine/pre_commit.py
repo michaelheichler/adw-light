@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import os
 import re
-import subprocess
+import shlex
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -14,22 +14,26 @@ from lib.commit_command import GitCall, UnreadableCommit, bash_command, git_call
 from lib import payloads, shell_snapshot
 from lib.commit_index_source import INDEX_WRITERS, commit_blobs, commit_reads_worktree, index_blobs, staged_additions
 from lib.commit_inputs import InvalidCommitFolder, RelocatedCommit, is_dynamic
-from lib.config import SURFACE_COMMIT, StorageRoots, effective_config
+from lib.config import SURFACE_COMMIT, StorageRoots, effective_config, resolve_outcome
 from lib.fixture_prose import index_scan_config
 from lib.git_port import view
 from lib.hookio import (
     PARSE_FAILURE, advise, allow, claude_pretool_response, deny, fail_closed, read_payload, write_payload,
 )
-from lib.merge_state import incoming_commits, revision_text, session_started
+from lib.merge_state import incoming_commits, revision_text, session_start_head
+from lib.not_checked import not_checked_row
 from lib.regular_file import read_regular_text
 from lib.payloads import cwd
 from lib.path_policy import anchored
-from lib.reporting import inherited_advice, record_findings, run_with_ledger, verdict_message
+from lib.reporting import (
+    append_row, inherited_advice, record_findings, run_with_ledger, verdict_message,
+)
 from lib.scan_input import is_binary_content
 from lib.scanner import file_length_findings, scan_all, scannable_text
 from lib.shell_text import decode_ansi_c_value
 
 COMMIT_MESSAGE_PATH = "commit_message.md"
+UNREAD_RULE = "commit_unread"
 CONVENTIONAL_SUBJECT_RE = re.compile(
     r"\A(?P<prefix>[A-Za-z][A-Za-z0-9_-]*(?:\([^()\r\n]+\))?!?:[ \t]+)"
 )
@@ -42,6 +46,10 @@ STAGE_SEPARATELY = (
     "The commit gate scans the index before this command runs, so it cannot judge content the same command stages "
     "or reads from the worktree. Stage in its own tool call, then commit without paths, -a, -i, -o, or -p."
 )
+EDITOR_MESSAGE = (
+    "The commit message comes from an editor the commit gate cannot read; use -m or --file."
+)
+_MESSAGE_SOURCE_PREFIXES = ("--amend", "--fixup", "--squash", "--reuse-message", "-C")
 UNREAD_INDEX = (
     "The commit gate could not read the index of {repo}, which lies outside the current project."
 )
@@ -89,10 +97,28 @@ def _index_checked_gate(context: _CommitRunContext, turn_id: str) -> dict:
     except (InvalidCommitFolder, RelocatedCommit) as exc:
         return deny(f"{COMMIT_REFUSED}{exc}")
     except UnreadableCommit as exc:
-        if exc.cwd is None or _covered(context.payload, _repo_root(exc.cwd) or exc.cwd):
-            return allow()
-        return deny(f"{COMMIT_REFUSED}{exc}")
+        return _unread(context, str(exc))
     return _gate(context, turn_id, calls) if any(call.verb == "commit" for call in calls) else allow()
+
+
+def _unread(context: _CommitRunContext, reason: str) -> dict:
+    _record_unread(context, reason)
+    return allow()
+
+
+def _record_unread(context: _CommitRunContext, reason: str) -> None:
+    command = bash_command(context.payload)
+    cwd = _payload_cwd(context.payload)
+    session_id = str(context.payload.get("session_id") or "")
+    row = not_checked_row(session_id=session_id, hook="pre_commit", path=str(cwd), reason=reason)
+    outcome = resolve_outcome({"rule": UNREAD_RULE}, effective_config(context.config, cwd))
+    row.update(
+        rule=UNREAD_RULE,
+        outcome=outcome.value,
+        detail=reason,
+        snippet=command if isinstance(command, str) else shlex.join(command),
+    )
+    append_row(row, context.roots.ledger)
 
 
 def _covered(payload: dict, repo: Path, *, named: bool = False) -> bool:
@@ -117,14 +143,20 @@ def _gate(context: _CommitRunContext, turn_id: str, commit_cwds: list[GitCall]) 
             messages[i] = _call_message(call)
         except UnreadableCommit as exc:
             if not covered[i]:
-                return deny(f"{COMMIT_REFUSED}{exc}")
+                return _unread(context, str(exc))
             messages[i] = None
+        else:
+            if messages[i] is None and _is_editor_message_commit(call):
+                _record_unread(context, EDITOR_MESSAGE)
     try:
-        repo_rows = _repo_findings_by_repo(
+        repo_scans = _repo_findings_by_repo(
             commit_cwds, context.config, _session_start(context), covered,
         )
     except UnreadableCommit as exc:
-        return deny(f"{COMMIT_REFUSED}{exc}")
+        return _unread(context, str(exc))
+    if repo_scans.unread:
+        _record_unread(context, repo_scans.unread)
+    repo_rows = repo_scans.rows
     message_findings = [row for text in messages.values() for row in _scan_message(text, outer_cfg)]
     stamp = _RecordStamp(
         session_id=str(context.payload.get("session_id") or ""),
@@ -164,6 +196,16 @@ class _RepoScan:
     inherited: list[dict]
 
 
+class _RepoScans(NamedTuple):
+    rows: list[_RepoScan]
+    unread: str
+
+
+class _CommitContent(NamedTuple):
+    blobs: dict[str, bytes] | None
+    unread: str = ""
+
+
 @dataclass(frozen=True, slots=True)
 class _CommitScan:
     repository_rows: list[_RepoScan]
@@ -190,41 +232,46 @@ def _record_all(
     return decisions
 
 
-def _session_start(context: _CommitRunContext) -> float | None:
+def _session_start(context: _CommitRunContext) -> str | None:
     session_id = str(context.payload.get("session_id") or "")
-    return session_started(session_id, context.roots.state) if session_id else None
+    return session_start_head(session_id, context.roots.state) if session_id else None
 
 
-def _commit_content(repo: Path, call: GitCall, previous: list[GitCall], covered: bool) -> dict[str, bytes] | None:
+def _commit_content(
+    repo: Path, call: GitCall, previous: list[GitCall], *, covered: bool,
+) -> _CommitContent:
+    unread = ""
     try:
         with _scan_index(call.index_file):
             if not call.index_only:
                 added = staged_additions(repo, call, previous, STAGE_SEPARATELY)
-                return dict(commit_blobs(repo, call, STAGE_SEPARATELY, added))
-    except (UnreadableCommit, OSError, subprocess.SubprocessError):
-        pass
+                return _CommitContent(dict(commit_blobs(repo, call, STAGE_SEPARATELY, added)))
+    except UnreadableCommit as exc:
+        unread = "" if covered else str(exc)
     if not covered and (call.index_only or commit_reads_worktree(call.args)
                         or any(earlier.verb in INDEX_WRITERS for earlier in previous)):
         raise UnreadableCommit(STAGE_SEPARATELY)
     try:
         with _scan_index(call.index_file):
-            return dict(index_blobs(repo, call, STAGE_SEPARATELY))
-    except (UnreadableCommit, OSError, subprocess.SubprocessError) as exc:
+            return _CommitContent(dict(index_blobs(repo, call, STAGE_SEPARATELY)), unread)
+    except UnreadableCommit as exc:
         if covered:
-            return None
+            return _CommitContent(None)
         raise UnreadableCommit(UNREAD_INDEX.format(repo=repo)) from exc
 
 
 def _repo_findings_by_repo(
-    calls: list[GitCall], config: dict | None, started_at: float | None, covered: dict,
-) -> list[_RepoScan]:
+    calls: list[GitCall], config: dict | None, start_head: str | None, covered: dict,
+) -> _RepoScans:
     rows = []
     seen = set()
+    unread = ""
     for i, call in enumerate(calls):
         if call.verb != "commit" or call.new_folder or (repo := call.repo()) is None:
             continue
         cfg = effective_config(config, repo)
-        blobs = _commit_content(repo, call, calls[:i], covered[i])
+        blobs, unread_content = _commit_content(repo, call, calls[:i], covered=covered[i])
+        unread = unread or unread_content
         if blobs is None:
             continue
         amended = "--amend" in call.args
@@ -236,9 +283,9 @@ def _repo_findings_by_repo(
         base = parents[:1]
         key = (repo, tuple(base), frozenset(blobs.items()))
         if key not in seen:
-            rows.append(_RepoScan(cfg, *_repo_findings(repo, cfg, started_at, blobs, base)))
+            rows.append(_RepoScan(cfg, *_repo_findings(repo, cfg, start_head, blobs, base)))
             seen.add(key)
-    return rows
+    return _RepoScans(rows, unread)
 
 
 @contextmanager
@@ -257,8 +304,10 @@ def _scan_index(path: Path | None):
             os.environ["GIT_INDEX_FILE"] = previous
 
 
-def _repo_findings(repo: Path, cfg: dict, started_at: float | None, blobs: dict[str, bytes], base: list[str]) -> tuple[list[dict], list[dict]]:
-    incoming = incoming_commits(repo, started_at)
+def _repo_findings(
+    repo: Path, cfg: dict, start_head: str | None, blobs: dict[str, bytes], base: list[str],
+) -> tuple[list[dict], list[dict]]:
+    incoming = incoming_commits(repo, start_head)
     findings: list[dict] = []
     inherited: list[dict] = []
     for path, raw in blobs.items():
@@ -416,12 +465,14 @@ def _is_message_bundle(token: str) -> bool:
     return all(char in _BOOLEAN_BUNDLE_CHARS for char in token[1:-1])
 
 
+def _is_editor_message_commit(call: GitCall) -> bool:
+    return not call.new_folder and not any(
+        arg.startswith(_MESSAGE_SOURCE_PREFIXES) for arg in call.args
+    )
+
+
 def _payload_cwd(payload: dict) -> Path:
     return Path(payload.get("cwd") or os.getcwd())
-
-
-def _repo_root(cwd: Path) -> Path | None:
-    return view().toplevel(cwd, strict=True)
 
 
 if __name__ == "__main__":

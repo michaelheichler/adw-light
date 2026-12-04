@@ -7,20 +7,33 @@ from itertools import islice
 from pathlib import Path
 from typing import Callable, NamedTuple
 
-from . import path_policy, payloads, scan_cache, session_state
+from . import (
+    imported_baseline,
+    not_checked,
+    own_writes,
+    path_policy,
+    payloads,
+    reporting,
+    scan_cache,
+    session_state,
+)
 
 KEY = "unresolved_blockers"
 REPORT_LINE_RE = re.compile(r"\nFull report: .*?(?=\n|$)")
+SHA256_HEX_RE = re.compile(r"[0-9a-f]{64}")
 RECORD_ERROR_KEY = "<record-error>"
 BATCH_KEY = "<batch>"
 BATCH_ERROR_KEY = "<batch-error>"
 STALL_KEY = "stall"
-DEFERRED_STALL_KEY = "deferred_stall"
 DROPPED_KEY = "dropped_paths"
 TOUCHED_KEY = "touched_at"
 MAX_SCOPE_PATHS = 500
 RESCAN_RELEASED_KEYS = frozenset({RECORD_ERROR_KEY})
 RETIRED_KEYS = frozenset({"<after-run>"})
+CHANGED_SINCE_WRITE = "changed_since_write"
+CHANGED_SINCE_WRITE_DETAIL = (
+    "The file changed after this agent wrote it, so Stop leaves it to the commit check."
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,6 +66,13 @@ def scope(payload: object) -> str:
         return ""
     value = payload.get("agent_id")
     return value if isinstance(value, str) else ""
+
+
+def is_readable(state: dict) -> bool:
+    scopes = state.get(KEY)
+    if scopes is None:
+        return True
+    return isinstance(scopes, dict) and all(isinstance(bucket, dict) for bucket in scopes.values())
 
 
 def _bucket(state: dict, agent_id: str) -> dict:
@@ -338,8 +358,105 @@ class ScanState(NamedTuple):
     pause: list[str]
 
 
-def scan_state(scope: BlockerScope) -> ScanState:
-    bucket = _bucket(session_state.read_state_strict(scope.session_id, scope.root), scope.agent_id)
+def _own_hashes(state: dict, agent_id: str) -> dict | None:
+    stored = state.get(own_writes.STATE_KEY)
+    if not isinstance(stored, dict):
+        return None
+    hashes = stored.get(agent_id)
+    return hashes if isinstance(hashes, dict) else {}
+
+
+class _ChangedBytes(NamedTuple):
+    path: str
+    recorded: bool
+
+
+def _foreign_bytes(state: dict, agent_id: str) -> dict[str, _ChangedBytes | None]:
+    bucket = _bucket(state, agent_id)
+    hashes = _own_hashes(state, agent_id)
+    directory = _scan_directory(bucket.get("scan_directory"))
+    foreign: dict[str, _ChangedBytes | None] = {}
+    for raw in _normalized_bucket(bucket)[1]:
+        path = path_policy.anchored(raw, directory)
+        stored = None if hashes is None else hashes.get(own_writes.path_key(path))
+        digest = imported_baseline.file_digest(path)
+        never_wrote = hashes is not None and stored is None
+        if digest is not None and digest != stored:
+            noted = hashes is None or _is_digest(stored)
+            foreign[raw] = None if never_wrote else _ChangedBytes(str(path), noted)
+    return foreign
+
+
+def _is_digest(stored: object) -> bool:
+    return isinstance(stored, str) and SHA256_HEX_RE.fullmatch(stored) is not None
+
+
+def _note_changed(scope: BlockerScope, path: str) -> None:
+    ledger = None if scope.root is None else Path(scope.root).parent / "ledger"
+    reporting.append_row({
+        "ts": reporting.now_iso(), "session_id": scope.session_id, "hook": "stop", "event": "Stop",
+        "family": "", "rule": CHANGED_SINCE_WRITE, "path": path, "tool_use_id": "", "turn_id": "",
+        "outcome": not_checked.NOT_CHECKED, "duration_ms": 0, "detail": CHANGED_SINCE_WRITE_DETAIL,
+    }, ledger)
+
+
+def _released(bucket: dict, gone: set[str]) -> dict:
+    pending, paths, _revision = _normalized_bucket(bucket)
+    kept = [path for path in paths if path not in gone]
+    released_keys = gone if kept else gone | RESCAN_RELEASED_KEYS
+    held = {key: value for key, value in pending.items() if key not in released_keys}
+    held_forms = _anchored_forms(bucket.get("scan_directory"), set(kept))
+    findings, stamps = _stored_scan(bucket, held_forms)
+    paused = bucket["scan_pause"] if _is_string_list(bucket.get("scan_pause")) else []
+    return _pruned({
+        **bucket, "pending": held, "paths": kept, "scan_findings": findings, "scan_stamps": stamps,
+        "scan_pause": [path for path in paused if path not in gone],
+    })
+
+
+Reporter = Callable[[list[str]], frozenset[str]]
+
+
+def _none_reported(_released: list[str]) -> frozenset[str]:
+    return frozenset()
+
+
+def release_foreign_bytes(scope: BlockerScope, reported: Reporter = _none_reported) -> None:
+    state = session_state.read_state_strict(scope.session_id, scope.root)
+    foreign = _foreign_bytes(state, scope.agent_id)
+    revision = _normalized_bucket(_bucket(state, scope.agent_id))[2]
+    removed: list[str] = []
+
+    def mutate(bucket: dict) -> dict:
+        gone = set(foreign) - _touched_since(bucket, revision)
+        removed.extend(sorted(gone))
+        return _released(bucket, gone)
+
+    if foreign:
+        _update(scope, mutate)
+    handled = reported(removed) if removed else frozenset()
+    for raw in removed:
+        changed = foreign[raw]
+        if changed is not None and (changed.recorded or raw not in handled):
+            _note_changed(scope, changed.path)
+
+
+def _scan_bucket(scope: BlockerScope, reported: Reporter | None) -> dict:
+    if reported is not None:
+        release_foreign_bytes(scope, reported)
+    state = session_state.read_state_strict(scope.session_id, scope.root)
+    if reported is not None:
+        return _bucket(state, scope.agent_id)
+    return _released(_bucket(state, scope.agent_id), set(_foreign_bytes(state, scope.agent_id)))
+
+
+def tracked_paths(scope: BlockerScope) -> list[str]:
+    state = session_state.read_state_strict(scope.session_id, scope.root)
+    return _normalized_bucket(_bucket(state, scope.agent_id))[1]
+
+
+def scan_state(scope: BlockerScope, reported: Reporter | None = None) -> ScanState:
+    bucket = _scan_bucket(scope, reported)
     pending, paths, revision = _normalized_bucket(bucket)
     cursor = bucket.get("scan_cursor")
     at = paths.index(cursor) if cursor in paths else 0

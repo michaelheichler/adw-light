@@ -4,13 +4,20 @@ import os
 import shutil
 from pathlib import Path
 
-from .shell_syntax import (
-    DYNAMIC_RE, _basename, _command_word_index, _payload_command_index, _segments, _without_redirects, _words,
-    interpreter_invocation,
-)
+try:
+    from .shell_syntax import (
+        DYNAMIC_RE, _basename, _command_word_index, _payload_command_index, _python_program, _segments,
+        _without_redirects, _words, interpreter_invocation,
+    )
+except ImportError:
+    from shell_syntax import (
+        DYNAMIC_RE, _basename, _command_word_index, _payload_command_index, _python_program, _segments,
+        _without_redirects, _words, interpreter_invocation,
+    )
 
 CLI_NAME = "adw-config"
-MODULE_NAMES = frozenset({"lib.adw_config", "adw_config", "adw_config.py"})
+SCRIPT_NAMES = frozenset({"adw_config.py", "adw_config"})
+MODULE_NAMES = frozenset({"lib.adw_config", "adw_config"})
 SUBCOMMANDS = frozenset({"tests", "family", "prose-languages", "contract", "rule", "UserPromptExpansion", "UserPromptSubmit"})
 READ_ONLY_ARGS = frozenset({(), ("status",), ("-h",), ("--help",)}) | frozenset(
     (command, flag)
@@ -59,11 +66,15 @@ def _python_mutation(segment: list[str]) -> bool:
     invocation = interpreter_invocation(segment)
     if invocation is not None and invocation.payload is not None:
         return "adw_config" in invocation.payload
-    words = [_plain(word) for word in _words(_without_redirects(segment))]
-    for index, word in enumerate(words):
-        if _basename(word) in MODULE_NAMES:
-            return tuple(words[index + 1:]) not in READ_ONLY_ARGS
-    return False
+    program = _python_program(segment)
+    if program is None or program.target is None:
+        return False
+    target = _plain(program.target)
+    runs_config = (
+        (program.kind == "script" and _basename(target) in SCRIPT_NAMES)
+        or (program.kind == "module" and target in MODULE_NAMES)
+    )
+    return runs_config and tuple(_plain(word) for word in program.arguments) not in READ_ONLY_ARGS
 
 
 def _reparsed(segment: list[str], index: int, cwd: Path) -> bool:

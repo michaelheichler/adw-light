@@ -3,11 +3,18 @@ from __future__ import annotations
 from collections.abc import Callable
 from pathlib import Path
 
-from lib.path_policy import anchored_identity
-from lib.shell_lines import shell_pass
-from lib.shell_output import PYTHON_INTERPRETER_RE
-from lib.shell_parse import DYNAMIC_RE, _bare, _basename, _payload_command_index, _redirect_paths, _segment_text, _segments
-from lib.temp_scope import outside_project_temp
+try:
+    from .path_policy import anchored_identity
+    from .shell_lines import shell_pass
+    from .shell_output import PYTHON_INTERPRETER_RE
+    from .shell_parse import DYNAMIC_RE, _bare, _basename, _payload_command_index, _redirect_paths, _segment_text, _segments
+    from .temp_scope import outside_project_temp
+except ImportError:
+    from path_policy import anchored_identity
+    from shell_lines import shell_pass
+    from shell_output import PYTHON_INTERPRETER_RE
+    from shell_parse import DYNAMIC_RE, _bare, _basename, _payload_command_index, _redirect_paths, _segment_text, _segments
+    from temp_scope import outside_project_temp
 
 ARTIFACT_SUFFIXES = frozenset({".tap", ".log"})
 TEST_RUNNERS = frozenset({"bats", "pytest", "py.test"})

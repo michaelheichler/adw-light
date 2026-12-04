@@ -6,11 +6,6 @@ import shutil
 import sys
 from pathlib import Path
 
-try:
-    from .host import CLAUDE, CODEX, COWORK, OMP, current_host
-except ImportError:
-    from host import CLAUDE, CODEX, COWORK, OMP, current_host
-
 CLAUDE_CONFIG_ENV = "CLAUDE_CONFIG_DIR"
 CODEX_HOME_ENV = "CODEX_HOME"
 CODEX_CLIENT_DIR = ".codex"
@@ -18,8 +13,6 @@ CLAUDE_CACHE_PARTS = ("plugins", "cache", "adw-light", "adw-light")
 STATE_ENV = "ADW_STATE_ROOT"
 WORDING_INDEX_DIR = "wording_index"
 PLUGIN_ROOT_ENV = "CLAUDE_PLUGIN_ROOT"
-DEFAULTS_LEAF = "defaults"
-HOME_ROOT_HOSTS = (CLAUDE, CODEX, OMP)
 CLAUDE_CLIENT_DIRS = (".claude", ".config/claude-code")
 PLUGIN_COPY_DIRS = ("plugins/cache/adw-light", "plugins/marketplaces/adw-light")
 ADW_HOME_LEAF = ".adw-lite"
@@ -263,29 +256,6 @@ def state_root(
     env = os.environ if environment is None else environment
     override = env.get(STATE_ENV, "").strip()
     return Path(override).expanduser() if override else data_root(home)
-
-
-def _home_roots(name: str, environment: dict[str, str] | None) -> tuple[Path, ...]:
-    root = state_root(environment)
-    return (root / "hosts" / name, root)
-
-
-def _bundled_roots(environment: dict[str, str] | None) -> tuple[Path, ...]:
-    env = os.environ if environment is None else environment
-    plugin_root = env.get(PLUGIN_ROOT_ENV, "").strip()
-    return (Path(plugin_root) / DEFAULTS_LEAF,) if plugin_root else ()
-
-
-def roots_for(name: str, environment: dict[str, str] | None = None) -> tuple[Path, ...]:
-    if name == COWORK:
-        return _bundled_roots(environment)
-    if name in HOME_ROOT_HOSTS:
-        return _home_roots(name, environment)
-    raise ValueError(f"no configuration roots declared for {name}")
-
-
-def roots(environment: dict[str, str] | None = None) -> tuple[Path, ...]:
-    return roots_for(current_host(environment), environment)
 
 
 def engine_root() -> Path:

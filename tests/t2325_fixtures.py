@@ -276,4 +276,5 @@ def installed_plugins(scratch, layer, home=None):
 
 
 def adw_hook_events(path):
-    return sorted(event for event, command in hook_commands(path) if "ADW_CODEX_HOOK=1" in command)
+    return sorted(event for event, command in hook_commands(path)
+                  if command.endswith("--host codex"))

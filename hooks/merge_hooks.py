@@ -95,10 +95,11 @@ def main(codex):
 
 def install(hooks, root, codex):
     source = root / "hooks" / ("codex-hooks.json" if codex else "hooks.json")
+    host = "codex" if codex else "claude"
     for event, groups in json.loads(source.read_text())["hooks"].items():
         for group in groups:
             for handler in group["hooks"]:
-                prefix = "ADW_CODEX_HOOK=1 " if codex else ""
                 script = "adw-config" if "/hooks/adw-config" in handler["command"] else "run.sh"
-                handler["command"] = prefix + shlex.quote(str(root / "hooks" / script)) + " " + event
+                runner = shlex.quote(str(root / "hooks" / script))
+                handler["command"] = f"{runner} {event} --host {host}"
         hooks.setdefault(event, []).extend(groups)

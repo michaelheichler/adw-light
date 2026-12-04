@@ -2,25 +2,52 @@
 from __future__ import annotations
 
 import ast
-from io import StringIO
-import tokenize
 import re
-from pathlib import PurePath
+import tokenize
+from io import StringIO
 
-from .comment_directives import TS_DIRECTIVE, _HASH_TOOL_DIRECTIVE_PATTERNS, _TOOL_DIRECTIVE_PATTERNS
-from .test_rules.principle_citation import without_verified_citations
-from .comment_reason import MARKER, states_why
-from .comment_shapes import (
-    CommentRow,
-    accepted_comment_spans,
-    comment_shape_findings,
-    inline_slash_rows,
-    well_formed_marker,
-    without_shape_passed,
-)
-from .findings import Finding, finding_row, spanning
-from .python_stubs import stub_line_ranges
-from .slop_phrase import EnglishRule, PhraseFamily, _literal_office_idiom
+try:
+    from . import language_index
+    from .comment_directives import (
+        _HASH_TOOL_DIRECTIVE_PATTERNS,
+        _TOOL_DIRECTIVE_PATTERNS,
+        TS_DIRECTIVE,
+    )
+    from .comment_reason import MARKER, states_why
+    from .comment_shapes import (
+        NO_AUTHORS,
+        CommentRow,
+        accepted_comment_spans,
+        comment_shape_findings,
+        inline_slash_rows,
+        well_formed_marker,
+        without_shape_passed,
+    )
+    from .findings import Finding, finding_row, spanning
+    from .python_stubs import stub_line_ranges
+    from .slop_phrase import EnglishRule, PhraseFamily, _literal_office_idiom
+    from .test_rules.principle_citation import without_verified_citations
+except ImportError:
+    import language_index
+    from comment_directives import (
+        _HASH_TOOL_DIRECTIVE_PATTERNS,
+        _TOOL_DIRECTIVE_PATTERNS,
+        TS_DIRECTIVE,
+    )
+    from comment_reason import MARKER, states_why
+    from comment_shapes import (
+        NO_AUTHORS,
+        CommentRow,
+        accepted_comment_spans,
+        comment_shape_findings,
+        inline_slash_rows,
+        well_formed_marker,
+        without_shape_passed,
+    )
+    from findings import Finding, finding_row, spanning
+    from python_stubs import stub_line_ranges
+    from slop_phrase import EnglishRule, PhraseFamily, _literal_office_idiom
+    from test_rules.principle_citation import without_verified_citations
 
 COMMENT_CHAR_CAP = 80
 WHAT_COMMENT_ACTION = (
@@ -43,7 +70,7 @@ BLOCK_COMMENT_RE = re.compile(r"/\*.*?(?:\*/|\Z)|<!--.*?(?:-->|\Z)", re.DOTALL)
 BLOCK_COMMENT_TAIL_RE = re.compile(
     r"(?P<block>/\*.*?(?:\*/|\Z)|<!--.*?(?:-->|\Z))(?P<tail>[^\n]*)", re.DOTALL,
 )
-SHELL_GLOB_COLLISION_EXTS = frozenset({".sh", ".bash", ".zsh", ".ksh", ".bats"})
+SHELL_LANGUAGE = "Shell"
 COMMENTED_CODE_RE = re.compile(r"^\s*(?://|#|/\*)\s*(def |class |if |for |while |return |import |from |const |let |var |(?!(?:" + _MARKER_TAGS + r")\()\w+\()", re.IGNORECASE)
 HEADER_COMMENT_RE = re.compile(r"^(spdx-license-identifier:|spdx-filecopyrighttext:|copyright\b|coding[:=]|-\*- coding:)", re.IGNORECASE)
 LETTER_RE = re.compile(r"[^\W\d_]")
@@ -112,6 +139,15 @@ READABILITY_RULES = (
 )
 
 
+def _globs_look_like_blocks(path: str) -> bool:
+    return language_index.resolve(path).language == SHELL_LANGUAGE
+
+
+def is_readable_comment(comment: str) -> bool:
+    patterns = (COMMENT_RE, INLINE_HASH_COMMENT_RE, BLOCK_COMMENT_RE)
+    return any(pattern.match(comment) for pattern in patterns)
+
+
 def _inline_directive(text: str) -> bool:
     return all(DIRECTIVE_COMMENT_RE.match("# " + part) for part in INLINE_DIRECTIVE_SPLIT_RE.split(text))
 
@@ -140,7 +176,7 @@ def _comment_body_lines(text: str) -> list[tuple[int, str, str]]:
 
 
 def _normalize_block_comments(text: str, path: str = "") -> str:
-    if path and PurePath(path.lower()).suffix in SHELL_GLOB_COLLISION_EXTS:
+    if path and _globs_look_like_blocks(path):
         return text
     def replace(match: re.Match) -> str:
         output = []
@@ -160,7 +196,7 @@ def _normalize_block_comments(text: str, path: str = "") -> str:
 
 
 def _multiline_comment_findings(path: str, text: str) -> list[dict]:
-    if PurePath(path.lower()).suffix in SHELL_GLOB_COLLISION_EXTS:
+    if _globs_look_like_blocks(path):
         return []
     return [
         spanning(Finding(family="comment", rule="prose_comment_block", line=text.count("\n", 0, match.start()) + 1, detail="Comment block narrates in " + path, force=True, snippet=(match.group(0).splitlines()[0]).strip()[:180], action="Keep one strict WHY line or delete the comment.", path=None, severity=None, tool_use_id=None).to_dict(), text.count("\n", 0, match.end() - 1) + 1)
@@ -415,7 +451,10 @@ def _strict_python_findings(text: str, tree: ast.Module | None) -> list[dict]:
     return findings
 
 
-def scan_comment_contract(path: str, source: str, tree: ast.Module | None, original: str) -> list[dict]:
+def scan_comment_contract(
+    path: str, source: str, tree: ast.Module | None, original: str,
+    humans: frozenset[str] = NO_AUTHORS,
+) -> list[dict]:
     findings = _multiline_comment_findings(path, source)
     if path.lower().endswith(".py"):
         findings.extend(_strict_python_findings(original, tree))
@@ -428,7 +467,7 @@ def scan_comment_contract(path: str, source: str, tree: ast.Module | None, origi
     if tree is None and path.lower().endswith(".py"):
         findings.extend(_lexical_docstring_findings(path, original))
     findings.extend(_weak_why_findings(path, comments, following))
-    findings.extend(comment_shape_findings(path, rows, original.splitlines()))
+    findings.extend(comment_shape_findings(path, rows, original.splitlines(), humans))
     return findings
 
 

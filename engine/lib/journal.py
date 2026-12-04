@@ -6,11 +6,19 @@ from pathlib import Path
 import stat
 from typing import Any, NamedTuple
 
-from . import held_verdicts, imported_baseline, path_policy, review_scope, secure_fs, session_state
+from . import (
+    held_verdicts,
+    imported_baseline,
+    language_index,
+    path_policy,
+    review_scope,
+    secure_fs,
+    session_state,
+)
 from .baseline import committed_text
 from .imported_baseline import Snapshot
+from .language_policy import Kind
 from .document_hunks import changed_hunks, hunk_chars
-from .scanner import PROSE_EXTS
 
 
 STATE_KEY = "claude_candidate_journal"
@@ -28,6 +36,7 @@ MAX_REVIEWED_DIGESTS = 4 * MAX_ROWS
 MAX_CANDIDATE_CHARS = 320
 MAX_PATTERN_CHARS = 1600
 MAX_PATTERN_ROWS_PER_FILE = 40
+PROSE_BEARING_KINDS = frozenset({Kind.PROSE, Kind.MIXED})
 MAX_FILE_BYTES = 128 * 1024
 MAX_DOCUMENT_CHARS = MAX_FILE_BYTES
 
@@ -376,7 +385,7 @@ def _turn_before(prior: dict[str, Any] | None, turn_id: str, target: Path, first
 
 
 def _before_text(session_id: str, turn_id: str, target: Path, state_root: str | Path | None, text: str) -> str | None:
-    if target.suffix.lower() not in PROSE_EXTS:
+    if language_index.resolve(str(target)).kind not in PROSE_BEARING_KINDS:
         return None
     prior = _prior_document(session_state.read_state(session_id, state_root), str(target))
     first_seen = imported_baseline.lookup({"session_id": session_id, "state_root": state_root}, target)

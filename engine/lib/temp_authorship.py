@@ -4,10 +4,17 @@ import fcntl
 import json
 import os
 from pathlib import Path
+from types import EllipsisType
 from typing import NamedTuple
 
-from lib import session_state
-from lib.temp_copies import Cwd, source_key
+try:
+    from . import session_state
+    from .imported_baseline import file_digest
+    from .temp_copies import Cwd, source_key
+except ImportError:
+    import session_state
+    from imported_baseline import file_digest
+    from temp_copies import Cwd, source_key
 
 AUTHORED_FILENAME = "authored_temp.jsonl"
 MALFORMED_MARKER = "authored_temp.malformed-noticed"
@@ -20,9 +27,24 @@ MALFORMED_NOTICE = (
 )
 
 
+class Authored(NamedTuple):
+    agent: str
+    sha256: str
+    path: str
+
+
 class StoreRead(NamedTuple):
-    keys: list[str]
+    records: list[Authored]
     malformed: int
+
+
+def _record(value: object) -> Authored | None:
+    if not isinstance(value, dict):
+        return None
+    fields = [value.get(name) for name in Authored._fields]
+    if not all(isinstance(field, str) for field in fields) or len(value) != len(fields):
+        return None
+    return Authored(*fields)
 
 
 def _read(store: Path) -> StoreRead:
@@ -30,7 +52,7 @@ def _read(store: Path) -> StoreRead:
         lines = store.read_text(encoding="utf-8", errors="replace").splitlines()
     except FileNotFoundError:
         return StoreRead([], 0)
-    keys: list[str] = []
+    records: list[Authored] = []
     malformed = 0
     for line in lines:
         try:
@@ -38,11 +60,12 @@ def _read(store: Path) -> StoreRead:
         except ValueError:
             malformed += 1
             continue
-        if isinstance(value, str):
-            keys.append(value)
-        else:
+        record = _record(value)
+        if record is not None:
+            records.append(record)
+        elif not isinstance(value, str):
             malformed += 1
-    return StoreRead(keys, malformed)
+    return StoreRead(records, malformed)
 
 
 def _write_all(descriptor: int, data: bytes) -> None:
@@ -57,10 +80,10 @@ def _last_byte(store: Path) -> bytes:
         return handle.read(1)
 
 
-def _append_locked(directory: Path, keys: list[str]) -> bool:
+def _append_locked(directory: Path, records: list[Authored]) -> bool:
     store = directory / AUTHORED_FILENAME
-    seen = set(_read(store).keys)
-    fresh = [key for key in dict.fromkeys(keys) if key not in seen]
+    seen = set(_read(store).records)
+    fresh = [record for record in dict.fromkeys(records) if record not in seen]
     fresh = fresh[:max(0, MAX_LINES - len(seen))]
     full = len(seen) + len(fresh) >= MAX_LINES
     if not fresh:
@@ -68,7 +91,7 @@ def _append_locked(directory: Path, keys: list[str]) -> bool:
     descriptor = os.open(store, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
     try:
         torn = os.fstat(descriptor).st_size > 0 and _last_byte(store) != b"\n"
-        lines = "".join(json.dumps(key) + "\n" for key in fresh)
+        lines = "".join(json.dumps(record._asdict()) + "\n" for record in fresh)
         _write_all(descriptor, (("\n" if torn else "") + lines).encode("utf-8"))
         os.fsync(descriptor)
     finally:
@@ -76,23 +99,35 @@ def _append_locked(directory: Path, keys: list[str]) -> bool:
     return full
 
 
-def _append(directory: Path, keys: list[str]) -> bool:
+def _append(directory: Path, records: list[Authored]) -> bool:
     lock_fd = os.open(directory / session_state.LOCK_FILENAME, os.O_CREAT | os.O_RDWR, 0o600)
     try:
         fcntl.flock(lock_fd, fcntl.LOCK_EX)
-        return _append_locked(directory, keys)
+        return _append_locked(directory, records)
     finally:
         fcntl.flock(lock_fd, fcntl.LOCK_UN)
         os.close(lock_fd)
 
 
-def note_authored_temp(session_id: str, paths: list[str], cwd: Cwd, root: Cwd) -> bool:
-    keys = [source_key(path, cwd) for path in paths]
-    if not session_id or not keys:
+def _written(agent_id: str, paths: list[str], cwd: Cwd) -> list[Authored]:
+    records = []
+    for path in paths:
+        key = source_key(path, cwd)
+        digest = file_digest(key)
+        if digest is not None:
+            records.append(Authored(agent_id, digest, key))
+    return records
+
+
+def note_authored_temp(
+    session_id: str, agent_id: str, paths: list[str], cwd: Cwd, root: Cwd,
+) -> bool:
+    records = _written(agent_id, paths, cwd) if session_id else []
+    if not records:
         return False
     directory = session_state.session_directory(session_id, root)
     directory.mkdir(parents=True, exist_ok=True)
-    if not _append(directory, keys):
+    if not _append(directory, records):
         return False
     try:
         (directory / FULL_MARKER).touch(exist_ok=False)
@@ -101,11 +136,8 @@ def note_authored_temp(session_id: str, paths: list[str], cwd: Cwd, root: Cwd) -
     return True
 
 
-def _migrate(session_id: str, directory: Path, root: Cwd) -> None:
+def _drop_legacy_keys(session_id: str, root: Cwd) -> None:
     state = session_state.read_state(session_id, root)
-    stored = state.get(LEGACY_KEYS[0])
-    if isinstance(stored, list):
-        _append(directory, [value for value in stored if isinstance(value, str)])
     if any(key in state for key in LEGACY_KEYS):
         session_state.update_state(
             session_id, lambda state: {key: value for key, value in state.items() if key not in LEGACY_KEYS}, root,
@@ -119,12 +151,25 @@ def _directory(session_id: str, root: Cwd) -> Path | None:
     return directory if directory.is_dir() else None
 
 
-def authored_temp(session_id: str, root: Cwd) -> frozenset[str]:
+def _records(session_id: str, root: Cwd) -> list[Authored]:
     directory = _directory(session_id, root)
     if directory is None:
-        return frozenset()
-    _migrate(session_id, directory, root)
-    return frozenset(_read(directory / AUTHORED_FILENAME).keys)
+        return []
+    _drop_legacy_keys(session_id, root)
+    return _read(directory / AUTHORED_FILENAME).records
+
+
+def authored_paths(session_id: str, root: Cwd) -> frozenset[str]:
+    return frozenset(record.path for record in _records(session_id, root))
+
+
+def authored_temp(
+    session_id: str, agent_id: str | Cwd, root: Cwd | EllipsisType = ...,
+) -> frozenset[str]:
+    if root is ...:
+        return authored_paths(session_id, agent_id)
+    records = _records(session_id, root)
+    return frozenset(record.sha256 for record in records if record.agent == agent_id)
 
 
 def take_malformed_notice(session_id: str, root: Cwd) -> str:

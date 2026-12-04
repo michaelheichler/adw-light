@@ -82,9 +82,10 @@ class StopScopeRotation(unittest.TestCase):
         self.track(SECOND, [self.deleted])
         blocker_state.set_pending(self.scope(SECOND), "<turn>", PENDING_MARKER)
 
-        reason = self.foreign(EXPIRED).reason
+        outcome = self.foreign(EXPIRED)
 
-        self.assertIn(SECOND, reason)
+        self.assertEqual("", outcome.reason)
+        self.assertIn(SECOND, outcome.notice)
 
     def test_held_blocker_of_a_deleted_only_scope_blocks_at_the_next_stop(self):
         """The test fails when a real bug enters the code it exercises."""
@@ -102,11 +103,11 @@ class StopScopeRotation(unittest.TestCase):
         self.stop_closing_after(1)
         self.track_clean(FIRST)
 
-        reason = self.stop_closing_after(1).reason
+        notice = self.stop_closing_after(1).notice
 
-        self.assertNotIn(SECOND, reason)
-        self.assertIn(FIRST, reason)
-        self.assertIn(THIRD, reason)
+        self.assertNotIn(SECOND, notice)
+        self.assertIn(FIRST, notice)
+        self.assertIn(THIRD, notice)
 
     def test_next_stop_starts_with_the_scope_that_was_cut(self):
         """Resistance to refactoring is not negotiable, because a test that fails on every refactor trains the team to ignore failures."""
@@ -114,16 +115,10 @@ class StopScopeRotation(unittest.TestCase):
         self.stop_closing_after(2)
         self.track_clean(FIRST)
 
-        reason = self.stop_closing_after(1).reason
+        notice = self.stop_closing_after(1).notice
 
-        self.assertNotIn(THIRD, reason)
-        self.assertIn(FIRST, reason)
-
-    def test_identical_deferred_line_still_blocks_at_the_second_stop(self):
-        """Use output based if the code returns a value."""
-        outcome = self.repeated_deferral(2)
-
-        self.assertIn(SECOND, outcome.reason)
+        self.assertNotIn(THIRD, notice)
+        self.assertIn(FIRST, notice)
 
     def test_identical_deferred_line_releases_with_a_notice_at_the_third_stop(self):
         """Act, then check the state of the system under test or its collaborators through the public API."""
@@ -132,11 +127,12 @@ class StopScopeRotation(unittest.TestCase):
         self.assertEqual("", outcome.reason)
         self.assertNotEqual("", outcome.notice)
 
-    def test_identical_deferred_line_stays_silent_after_its_release(self):
+    def test_scope_deferred_at_four_stops_in_a_row_does_not_block_and_stays_in_the_notice(self):
         """Feed input, check the return value."""
         outcome = self.repeated_deferral(4)
 
-        self.assertEqual(StopOutcome("", ""), outcome)
+        self.assertEqual("", outcome.reason)
+        self.assertIn(SECOND, outcome.notice)
 
     def test_foreign_outcome_returns_a_reason_and_a_notice(self):
         """Stay on the public API."""

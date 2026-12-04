@@ -1,8 +1,16 @@
+import json
 import unittest
 
-from t17_home import DENY, LIBRARY_NEEDED, LIBRARY_READY, TEST_WRITER, WELL_FORMED_TODO, source, verdict
-from t19_language_home import PRINCIPLE
-
+from t17_home import (
+    DENY,
+    LIBRARY_NEEDED,
+    LIBRARY_READY,
+    TEST_WRITER,
+    WELL_FORMED_TODO,
+    source,
+    verdict,
+)
+from t19_language_home import PRINCIPLE, UnitHome
 
 ASSERT_WORD_TODO = "TODO: Add an assert on the export result to let users trust it"
 EXPECT_CALL_TODO = "TODO: Add an expect(run()) check on the export to let users trust it"
@@ -35,6 +43,16 @@ def reported_rules(returned):
     return {rule for rule, _ in returned[2]}
 
 
+def fallback_hollow_verdict(case, relative, content):
+    home = UnitHome(case, exact=False)
+    call = home.write(relative, content)
+    decision = json.loads(call.stdout).get("hookSpecificOutput", {}).get("permissionDecision")
+    ledger = home.state / "ledger" / "ledger.jsonl"
+    rows = [json.loads(line) for line in ledger.read_text(encoding="utf-8").splitlines()]
+    outcomes = [row["outcome"] for row in rows if row.get("rule") == "hollow_test"]
+    return (call.returncode, decision, home.rule_lines()), outcomes
+
+
 class PythonHollowTestWithTodo(unittest.TestCase):
     def test_test_without_assertion_and_a_well_formed_todo_is_denied_as_hollow_at_the_def(self):
         returned = written_by_test_writer(self, "tests/test_export.py", python_test(WELL_FORMED_TODO))
@@ -54,13 +72,15 @@ class PythonHollowTestWithTodo(unittest.TestCase):
 
 
 class JavaScriptHollowTestWithTodo(unittest.TestCase):
-    def test_it_callback_without_expect_and_a_well_formed_todo_is_denied_as_hollow_at_the_call(self):
-        returned = written_by_test_writer(self, "tests/a.test.js", js_test(WELL_FORMED_TODO))
-        self.assertEqual(returned, (0, DENY, (("hollow_test", 2),)))
+    def test_it_callback_without_expect_and_a_well_formed_todo_is_report_only_at_the_call(self):
+        """A test must verify what the code does for its client, never how it does it."""
+        returned = fallback_hollow_verdict(self, "tests/a.test.js", js_test(WELL_FORMED_TODO))
+        self.assertEqual(returned, ((0, None, (("hollow_test", 2),)), ["would_block"]))
 
     def test_todo_that_mentions_an_expect_call_does_not_count_as_an_assertion(self):
-        returned = written_by_test_writer(self, "tests/a.test.js", js_test(EXPECT_CALL_TODO))
-        self.assertEqual(returned, (0, DENY, (("hollow_test", 2),)))
+        """A test must verify what the code does for its client, never how it does it."""
+        returned = fallback_hollow_verdict(self, "tests/a.test.js", js_test(EXPECT_CALL_TODO))
+        self.assertEqual(returned, ((0, None, (("hollow_test", 2),)), ["would_block"]))
 
     def test_it_callback_with_a_real_expect_and_a_todo_is_allowed(self):
         returned = written_by_test_writer(self, "tests/a.test.js", js_test(WELL_FORMED_TODO, "expect(run()).toBe(1);"))
@@ -91,16 +111,25 @@ class PythonLineBreaksBeforeAComment(unittest.TestCase):
 
 class JavaScriptLineBreaksInsideATodoComment(unittest.TestCase):
     def test_form_feed_at_the_end_of_a_line_comment_keeps_the_hollow_row_at_the_call(self):
-        returned = written_by_test_writer(self, "tests/a.test.js", js_test(EXPECT_CALL_TODO + " \x0c"))
-        self.assertEqual(returned, (0, DENY, (("hollow_test", 2),)))
+        """A test must verify what the code does for its client, never how it does it."""
+        returned = fallback_hollow_verdict(
+            self, "tests/a.test.js", js_test(EXPECT_CALL_TODO + " \x0c")
+        )
+        self.assertEqual(returned, ((0, None, (("hollow_test", 2),)), ["would_block"]))
 
     def test_lone_carriage_return_inside_a_block_comment_keeps_the_hollow_row_at_the_call(self):
-        returned = written_by_test_writer(self, "tests/a.test.js", js_block_test(EXPECT_CALL_TODO + " \r"))
-        self.assertEqual(returned, (0, DENY, (("hollow_test", 2),)))
+        """A test must verify what the code does for its client, never how it does it."""
+        returned = fallback_hollow_verdict(
+            self, "tests/a.test.js", js_block_test(EXPECT_CALL_TODO + " \r")
+        )
+        self.assertEqual(returned, ((0, None, (("hollow_test", 2),)), ["would_block"]))
 
     def test_line_separator_at_the_end_of_a_line_comment_keeps_the_hollow_row_at_the_call(self):
-        returned = written_by_test_writer(self, "tests/a.test.js", js_test(EXPECT_CALL_TODO + "\u2028"))
-        self.assertEqual(returned, (0, DENY, (("hollow_test", 2),)))
+        """A test must verify what the code does for its client, never how it does it."""
+        returned = fallback_hollow_verdict(
+            self, "tests/a.test.js", js_test(EXPECT_CALL_TODO + "\u2028")
+        )
+        self.assertEqual(returned, ((0, None, (("hollow_test", 2),)), ["would_block"]))
 
     def test_form_feed_comment_above_a_real_expect_is_allowed(self):
         returned = written_by_test_writer(self, "tests/a.test.js", js_test(EXPECT_CALL_TODO + " \x0c", "expect(run()).toBe(1);"))

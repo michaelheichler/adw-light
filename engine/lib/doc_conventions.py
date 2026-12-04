@@ -8,10 +8,12 @@ from typing import NamedTuple
 
 try:
     from . import git_port
+    from .comment_shapes import human_authors
     from .declaration_mask import _literal_end, declaration_view
     from .findings import finding_row
 except ImportError:
     import git_port
+    from comment_shapes import human_authors
     from declaration_mask import _literal_end, declaration_view
     from findings import finding_row
 
@@ -83,12 +85,13 @@ def _jvm_docs(text: str, suffix: str):
 
 def comment_findings(context, source: str, scan_comment_contract, scan_all) -> list[dict]:
     docs = declaration_docs(context.path, context.text, context.tree)
+    humans = human_authors(context.config)
     if not docs:
-        return scan_comment_contract(context.path, source, context.tree, context.text)
+        return scan_comment_contract(context.path, source, context.tree, context.text, humans)
     lines = {line for doc in docs for line in range(doc.line, doc.end + 1)}
     if Path(context.path).suffix in JVM:
         source = without_docs(source, docs)
-    rows = scan_comment_contract(context.path, source, context.tree, context.text)
+    rows = scan_comment_contract(context.path, source, context.tree, context.text, humans)
     doc_rules = {"what_docstring", "docstring_narration", "added_docstring"}
     rows = [row for row in rows if row["rule"] not in doc_rules or row["line"] not in lines]
     code = reference_source(context.text, context.path, context.tree)

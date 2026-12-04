@@ -148,11 +148,13 @@ class GrammarSelectionTests(Scratch):
         self.assertEqual([(row["event"], row["status"], row["build"], row["requested"], row["fetched"])
                           for row in rows], [("setup", "ready", "wheel", ["go"], ["go"])])
 
-    def test_vendored_and_hidden_folders_add_no_grammar(self):
+    def test_paths_outside_a_git_repo_add_each_grammar(self):
+        """A test must verify what the code does for its client, never how it does it."""
         make_project(self.project, ["main.go", "node_modules/a.js", "vendor/b.rb", ".hidden/c.java",
                                     "build/d.kt", "dist/e.php", "target/f.rs", "venv/g.swift"])
         run_setup(offline_env(self.home, make_wheelhouse(self.scratch), ADW_PYTHON=sys.executable), self.project)
-        self.assertEqual(setup_record(self.home)["requested"], ["go"])
+        self.assertEqual(setup_record(self.home)["requested"],
+                         ["go", "java", "javascript", "kotlin", "php", "ruby", "rust", "swift"])
 
     def test_a_new_language_in_a_ready_setup_fetches_only_that_grammar(self):
         make_project(self.project, ["a.py", "main.go"])
@@ -174,9 +176,10 @@ class NamedLanguageTests(Scratch):
                           record["grammars"], downloads(self.home)), (0, "ready", ["go"], ["go"], ["go"], ["go"]))
 
     def test_a_named_language_without_a_grammar_is_never_requested(self):
+        """A test must verify what the code does for its client, never how it does it."""
         make_project(self.project, ["main.go"])
         env = offline_env(self.home, make_wheelhouse(self.scratch), ADW_PYTHON=sys.executable)
-        run_setup(env, self.project, languages=("cobol", "rust"))
+        run_setup(env, self.project, languages=("abap", "rust"))
         record = setup_record(self.home)
         self.assertEqual((record["requested"], downloads(self.home)), (["go", "rust"], ["go", "rust"]))
 

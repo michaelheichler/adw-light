@@ -1,7 +1,9 @@
 import os
 import sys
 from argparse import ArgumentParser
+from collections.abc import Callable
 from contextlib import ExitStack, contextmanager
+from functools import partial
 from importlib import import_module
 from pathlib import Path
 from time import monotonic
@@ -113,20 +115,17 @@ def _dispatch(event, payload, config, *, started_at: float | None = None):
 
 
 @contextmanager
-def _hook_context(host, state_dir):
+def _hook_context(state_dir):
     plugin = os.environ.get("CLAUDE_PLUGIN_ROOT")
     if plugin and state_dir.resolve().is_relative_to(Path(plugin).resolve()):
         raise ValueError("Choose a state directory outside the plugin tree.")
-    if host not in {"claude", "codex"}:
-        raise ValueError("Unknown hook host.")
     engine = str(ROOT / "engine")
-    previous = {key: os.environ.get(key) for key in ("ADW_STATE_ROOT", "ADW_CODEX_HOOK")}
+    previous = {"ADW_STATE_ROOT": os.environ.get("ADW_STATE_ROOT")}
     sys.path.insert(0, engine)
     mask = os.umask(0o077)
     try:
         state_dir = import_module("lib.config_roots").migrated_state_dir(state_dir).resolve()
         os.environ["ADW_STATE_ROOT"] = str(state_dir)
-        os.environ["ADW_CODEX_HOOK"] = "1" if host == "codex" else ""
         yield {"adw_model": "", "state_root": str(state_dir / "state"), "ledger_root": str(state_dir / "ledger")}
     finally:
         for key, value in previous.items():
@@ -143,28 +142,53 @@ def _with_view(event, payload, config, git_view, *, started_at: float | None = N
         return _dispatch(event, payload, config, started_at=started_at)
 
 
+def host_refusal(event: str, reason: str) -> dict:
+    hookio = import_module("lib.hookio")
+    if event == "PreToolUse":
+        return hookio.claude_pretool_response(hookio.deny(reason))
+    return hookio.stop_block(reason)
+
+
+def _hosted(event: str, host: str | None, respond: Callable[[], dict]) -> dict:
+    host_api = import_module("lib.host")
+    try:
+        wiring = host_api.parse_wiring(host)
+    except host_api.UnknownHostError as error:
+        return host_refusal(event, str(error))
+    with host_api.wired(wiring):
+        return respond()
+
+
 def run_hook(event, payload, host="claude", state_dir=ROOT / ".state", git_view=None):
     started_at = monotonic()
-    with _hook_context(host, Path(state_dir)) as config:
-        return _with_view(event, payload, config, git_view, started_at=started_at)
+    with _hook_context(Path(state_dir)) as config:
+        respond = partial(_with_view, event, payload, config, git_view, started_at=started_at)
+        return _hosted(event, host, respond)
+
+
+def _event_of(event: str | None, payload: object) -> str:
+    if event:
+        return event
+    return payload.get("hook_event_name", "") if isinstance(payload, dict) else ""
 
 
 def main() -> None:
     parser = ArgumentParser(allow_abbrev=False)
     parser.add_argument("event", nargs="?", choices=EVENTS)
-    parser.add_argument("--host", choices=("claude", "codex"), default="claude")
+    parser.add_argument("--host")
     parser.add_argument("--state-dir", type=Path, default=ROOT / ".state")
     parser.add_argument("--git-view", type=Path)
     with ExitStack() as stack:
         try:
             args = parser.parse_args()
-            config = stack.enter_context(_hook_context(args.host, args.state_dir))
+            config = stack.enter_context(_hook_context(args.state_dir))
             view = import_module("lib.git_port").FakeGitView.from_file(args.git_view) if args.git_view is not None else None
         except ValueError as error:
             parser.error(str(error))
         hookio = import_module("lib.hookio")
         payload = hookio.read_payload()
-        hookio.write_payload(_with_view(args.event, payload, config, view, started_at=CLI_STARTED_AT))
+        respond = partial(_with_view, args.event, payload, config, view, started_at=CLI_STARTED_AT)
+        hookio.write_payload(_hosted(_event_of(args.event, payload), args.host, respond))
 
 
 if __name__ == "__main__":

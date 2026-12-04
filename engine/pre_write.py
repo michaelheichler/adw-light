@@ -5,20 +5,26 @@ import time
 from pathlib import Path
 from typing import NamedTuple
 
-from lib import fixture_prose, imported_baseline, payloads, tests_policy, wording_debt
-from lib.baseline import LENGTH_RULES, baseline_mode, colon_ownership, committed_text, partition, split_committed, split_pending_file
+from lib import fixture_prose, git_facts, imported_baseline, language_layer, payloads, tests_policy, wording_debt
+from lib.binary_content import is_binary_content, is_marked_binary
+from lib.baseline import (
+    LENGTH_RULES, baseline_mode, carried_prose_runs, colon_ownership, partition, split_committed,
+    split_pending_file,
+)
 from lib.config import payload_hook_config
+from lib.findings import VerdictKind
 from lib.hookio import (
     PARSE_FAILURE, advise, allow, claude_pretool_response, deny, fail_closed, read_payload, write_payload,
 )
+from lib.not_checked import not_checked_row, record_not_checked
 from lib.protected import path_findings
 from lib.provenance import compare
 from lib.regular_file import read_regular_text, special_file
 from lib.patch_content import projected_content
 from lib.reporting import (
-    inherited_advice, record_findings, run_with_ledger, verdict_message,
+    append_row, inherited_advice, record_findings, run_with_ledger, verdict_message,
 )
-from lib.scanner import file_length_findings, scan_all
+from lib.scanner import PROSE_FINDING_FAMILIES, file_length_findings, scan_all
 from lib.temp_scope import outside_project_temp
 from lib.write_shape import WriteConfig, grouped_write_rows, write_config
 
@@ -143,10 +149,14 @@ def _record(payload: dict, cfg: dict, turn_id: str, findings: list[dict], starte
 def _note_first_seen(payload: dict, cwd: Path, cfg: dict) -> None:
     paths = [_resolved_path(raw, cwd) for raw in payloads.edited_paths(payload)]
     project = [str(path) for path in paths if not outside_project_temp(path, cwd)]
-    imported_baseline.note_first_seen(
-        payloads.session_id(payload), project, cfg.get("state_root"),
-        lambda path: committed_text(path) is not None,
-    )
+    imported_baseline.note_first_seen(payloads.session_id(payload), project, cfg.get("state_root"))
+
+
+def _note_hunks(payload: dict, decoded: PendingWrite, cwd: Path, cfg: dict) -> None:
+    paths = [_resolved_path(raw, cwd) for raw in payloads.edited_paths(payload)]
+    parts = [str(edit.get("new_string") or "") for edit in decoded.edits]
+    hunks = {str(path): parts if parts and not path.is_file() else None for path in paths}
+    imported_baseline.note_hunks(payloads.session_id(payload), hunks, cfg.get("state_root"))
 
 
 def _special_target_refusal(payload: dict, cwd: Path) -> str:
@@ -154,7 +164,23 @@ def _special_target_refusal(payload: dict, cwd: Path) -> str:
     return SPECIAL_TARGET.format(path=special[0]) if special else ""
 
 
+def _written_facts(payload: dict) -> git_facts.GitFacts:
+    cwd = Path(payload.get("cwd") or ".")
+    paths = [_resolved_path(raw, cwd) for raw in payloads.edited_paths(payload)]
+    return git_facts.query(paths, git_facts.LENGTH_ATTRIBUTES)
+
+
 def _gate(payload: dict, cfg: dict, settings_for: WriteConfig, turn_id: str) -> dict:
+    facts = _written_facts(payload)
+    session_id = payloads.session_id(payload)
+    for root, reason in facts.unchecked():
+        row = not_checked_row(session_id=session_id, hook="pre_write", path=root, reason=reason)
+        append_row(row, cfg.get("ledger_root"))
+    with git_facts.gathered(facts):
+        return _checked_gate(payload, cfg, settings_for, turn_id)
+
+
+def _checked_gate(payload: dict, cfg: dict, settings_for: WriteConfig, turn_id: str) -> dict:
     started = time.monotonic()
     decoded = _decode(_tool_input(payload))
     cwd = Path(payload.get("cwd") or ".")
@@ -162,6 +188,7 @@ def _gate(payload: dict, cfg: dict, settings_for: WriteConfig, turn_id: str) -> 
     if refusal:
         return deny(refusal)
     _note_first_seen(payload, cwd, cfg)
+    _note_hunks(payload, decoded, cwd, cfg)
     findings, inherited = _pending_findings(decoded, cwd, cfg, settings_for)
     gate = tests_policy.Gate(payload, cfg, time.time())
     findings += wording_debt.gate_findings(gate, _test_changes(decoded, cwd), settings_for=settings_for)
@@ -174,6 +201,31 @@ def _gate(payload: dict, cfg: dict, settings_for: WriteConfig, turn_id: str) -> 
     if kind == "observe":
         return advise("\n".join(part for part in (message, notice) if part), "PreToolUse")
     return advise(notice, "PreToolUse") if notice else allow()
+
+
+def _checked_findings(path: str, text: str, scan: fixture_prose.FixtureScan) -> list[dict]:
+    with language_layer.run_out_watch() as run_outs:
+        findings = scan_all(path, text, scan.config)
+    if run_outs:
+        return []
+    return _report_only_prose(findings) if scan.search_limited else findings
+
+
+def _report_only_prose(findings: list[dict]) -> list[dict]:
+    return [_report_only(row) for row in findings]
+
+
+def _report_only(row: dict) -> dict:
+    if row["family"] not in PROSE_FINDING_FAMILIES:
+        return row
+    return {**row, "severity": VerdictKind.OBSERVE.value}
+
+
+def _fixture_scan(cfg: dict, target: Path, root: str) -> fixture_prose.FixtureScan:
+    scan = fixture_prose.fixture_scan(cfg, target, root)
+    if scan.search_limited:
+        record_not_checked("pre_write", str(target), fixture_prose.SEARCH_LIMIT)
+    return scan
 
 
 def _stamped(findings: list[dict], path: str) -> list[dict]:
@@ -224,14 +276,16 @@ def _length_split(rows: list[dict], resolved_path: Path, cfg: dict, after: str) 
 
 def _edit_findings(decoded: PendingWrite, resolved_path: Path, cfg: dict, root: str) -> tuple[list[dict], list[dict]]:
     scan_path = str(resolved_path)
-    scan_cfg = fixture_prose.scan_config(cfg, resolved_path, root)
+    scan = _fixture_scan(cfg, resolved_path, root)
     applied = _apply_edits(decoded, scan_path)
     if applied is None:
-        pending = _pending_edit_text(decoded)
-        return _label_pending_text(_stamped(scan_all(decoded.path, pending, scan_cfg), decoded.path)), []
+        pending = _checked_findings(decoded.path, _pending_edit_text(decoded), scan)
+        return _label_pending_text(_stamped(pending, decoded.path)), []
     before, after = applied
-    ordinary, added, carried = colon_ownership(scan_path, scan_all(scan_path, after, scan_cfg), [before], scan_cfg)
-    owned, _ = partition(ordinary, compare(scan_path, before, after))
+    scanned = _checked_findings(scan_path, after, scan)
+    ordinary, added, carried = colon_ownership(scan_path, scanned, [before], scan.config)
+    changed, _ = partition(ordinary, compare(scan_path, before, after))
+    owned, _ = carried_prose_runs(scan_path, changed, [before], scan.config)
     owned.extend(added)
     kept, inherited = _length_split(owned, resolved_path, cfg, after)
     if baseline_mode(cfg) == "report":
@@ -246,11 +300,10 @@ def _protected_edit_text(decoded: PendingWrite, resolved_path: Path) -> str:
 
 def _edit_shape_findings(decoded: PendingWrite, cwd: Path, cfg: dict, root: str) -> tuple[list[dict], list[dict]]:
     resolved_path = _resolved_path(decoded.path, cwd)
-    protected = _stamped(
-        path_findings(str(resolved_path), cfg, cwd=cwd, content=_protected_edit_text(decoded, resolved_path)),
-        decoded.path,
-    )
-    if tests_policy.scratch_write(resolved_path, cwd):
+    edited_text = _protected_edit_text(decoded, resolved_path)
+    protected_rows = path_findings(str(resolved_path), cfg, cwd=cwd, content=edited_text)
+    protected = _stamped(protected_rows, decoded.path)
+    if _is_unscanned_target(resolved_path, cwd, edited_text):
         return protected, []
     owned, inherited = _edit_findings(decoded, resolved_path, cfg, root)
     return protected + owned, inherited
@@ -274,7 +327,7 @@ def _projected_rows(scope: _ShapeScope) -> tuple[list[dict], list[dict]]:
     for path, content in scope.projected.items():
         resolved_path = _resolved_path(path, scope.cwd)
         rows.extend(_stamped(path_findings(str(resolved_path), scope.cfg, cwd=scope.cwd, content=content), path))
-        if content is not None and not tests_policy.scratch_write(resolved_path, scope.cwd):
+        if content is not None and not _is_unscanned_target(resolved_path, scope.cwd, content):
             settings = scope.settings_for(path)
             owned, relieved = _length_split(file_length_findings(path, content), resolved_path, settings, content)
             rows.extend(_stamped(owned, path))
@@ -285,8 +338,8 @@ def _projected_rows(scope: _ShapeScope) -> tuple[list[dict], list[dict]]:
 def _scanned_pending(path: str, text: str, scope: _ShapeScope) -> list[dict]:
     target = _resolved_path(path, scope.cwd)
     root = tests_policy.target_root(Path(path), scope.cwd)
-    scan_cfg = fixture_prose.scan_config(scope.settings_for(path), target, root)
-    scanned = _stamped(scan_all(path, text, scan_cfg), path)
+    scan = _fixture_scan(scope.settings_for(path), target, root)
+    scanned = _stamped(_checked_findings(path, text, scan), path)
     if scope.projected.get(path) is None:
         return scanned
     return [row for row in scanned if row["rule"] not in {
@@ -304,7 +357,7 @@ def _write_shape_findings(decoded: PendingWrite, cwd: Path, cfg: dict, settings_
         if path not in scope.projected:
             content = text if whole_file else None
             owned_rows.extend(_stamped(path_findings(str(resolved_path), cfg, cwd=cwd, content=content), path))
-        if tests_policy.scratch_write(resolved_path, cwd):
+        if _is_unscanned_target(resolved_path, cwd, text):
             continue
         scanned = _scanned_pending(path, text, scope)
         if not whole_file:
@@ -339,6 +392,13 @@ def _pending_findings(
         root = tests_policy.target_root(Path(decoded.path), cwd)
         return _edit_shape_findings(decoded, cwd, settings_for(decoded.path), root)
     return _write_shape_findings(decoded, cwd, cfg, settings_for)
+
+
+def _is_unscanned_target(path: Path, cwd: Path, content: str | None) -> bool:
+    if tests_policy.scratch_write(path, cwd):
+        return True
+    attributes = git_facts.current().attributes_of(path)
+    return is_marked_binary(attributes) and is_binary_content(path, content or "", attributes)
 
 
 def _resolved_path(path: str, cwd: Path) -> Path:

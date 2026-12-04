@@ -1,12 +1,15 @@
 import hashlib
 import json
 import unittest
+from pathlib import Path
+from typing import ClassVar
 
 from fake_repo_home import GATE, README, FakeRepoCase, Repo
 
 
 DENY = "deny"
 PROSE_RULE = "utilize"
+UNREAD_RULE = "commit_unread"
 NOTES = "notes.md"
 SUB = "sub/readme.md"
 CLEAN = "Short note.\n"
@@ -19,6 +22,7 @@ OUTSIDE_FLAGGED = "outside_flagged"
 SAFE = ' -m "Add notes."'
 FINDING = (DENY, [PROSE_RULE])
 REFUSAL = (DENY, [])
+UNREAD_NOTE: tuple[None, list[str]] = (None, [UNREAD_RULE])
 PASSED = (None, [])
 TEST_WRITE = (DENY, [GATE])
 
@@ -36,6 +40,7 @@ def alias_run(options, body):
 
 
 class CoverageHome(FakeRepoCase):
+    state: ClassVar[Path]
     projects = {
         INSIDE: worktree(CLEAN),
         INSIDE_FLAGGED: worktree(FLAGGED),
@@ -51,12 +56,22 @@ class CoverageHome(FakeRepoCase):
         self.label = project + command + call
         identity = {"tool_use_id": call} if call else {}
         decision, _ = self.hook(project, {"tool_name": "Bash", "tool_input": {"command": command}, **identity})
-        return decision, self.blocked_rules()
+        return decision, self.blocked_rules() or self.unread_rules()
 
     def blocked_rules(self):
         ledger = self.state / "ledger" / "ledger.jsonl"
         rows = (json.loads(line) for line in ledger.read_text(encoding="utf-8").splitlines() if line.strip())
         return sorted({row["rule"] for row in rows if row.get("session_id") == self.session() and row.get("outcome") == "block"})
+
+    def unread_rules(self):
+        ledger = self.state / "ledger" / "ledger.jsonl"
+        lines = ledger.read_text(encoding="utf-8").splitlines()
+        rows = (json.loads(line) for line in lines if line.strip())
+        return sorted({
+            row["rule"]
+            for row in rows
+            if row.get("session_id") == self.session() and row.get("rule") == UNREAD_RULE
+        })
 
     def outcomes(self, project, commands, call="c1"):
         return {command: self.gate(project, command, call) for command in commands}
@@ -71,10 +86,16 @@ class CommitsOutsideTheProject(CoverageHome):
         commands = [self.outside(OUTSIDE_FLAGGED) + flag + SAFE for flag in (" --no-gpg-sign", " -S")]
         self.assertEqual(self.outcomes(INSIDE, commands), dict.fromkeys(commands, FINDING))
 
-    def test_commits_the_gate_cannot_read_outside_the_project_are_refused(self):
+    def test_commits_the_gate_cannot_read_outside_the_project_pass_with_an_unread_note(self):
         """Use a parameterized test for several inputs."""
-        commands = [self.outside(OUTSIDE) + " -a --frobnicate" + SAFE, self.outside(OUTSIDE) + ' -m "$MSG"']
-        self.assertEqual(self.outcomes(INSIDE, commands), dict.fromkeys(commands, REFUSAL))
+        commands = [
+            self.outside(OUTSIDE) + " -a --frobnicate" + SAFE,
+            self.outside(OUTSIDE) + ' -m "$MSG"',
+        ]
+        self.assertEqual(
+            self.outcomes(INSIDE, commands),
+            dict.fromkeys(commands, UNREAD_NOTE),
+        )
 
     def test_commit_of_a_clean_index_outside_the_project_passes(self):
         """Feed input, check the return value."""
@@ -92,10 +113,13 @@ class CommitsInsideTheProject(CoverageHome):
         commands = ["git commit -S -a" + SAFE, 'git commit --no-gpg-sign -am "Add notes."']
         self.assertEqual(self.outcomes(INSIDE_FLAGGED, commands), dict.fromkeys(commands, FINDING))
 
-    def test_commits_without_a_tool_use_id_that_the_gate_cannot_read_are_refused(self):
+    def test_commits_without_a_tool_use_id_that_the_gate_cannot_read_pass_with_an_unread_note(self):
         """Use a parameterized test for several inputs."""
         commands = ["GIT_INDEX_FILE=$X git commit" + SAFE, 'git commit -m "$MSG"']
-        self.assertEqual(self.outcomes(INSIDE, commands, call=""), dict.fromkeys(commands, REFUSAL))
+        self.assertEqual(
+            self.outcomes(INSIDE, commands, call=""),
+            dict.fromkeys(commands, UNREAD_NOTE),
+        )
 
     def test_commits_that_move_the_repository_are_refused(self):
         """Use a parameterized test for several inputs."""

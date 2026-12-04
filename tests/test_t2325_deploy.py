@@ -1,4 +1,5 @@
 import json
+import shlex
 import unittest
 from pathlib import Path
 from typing import NamedTuple
@@ -149,8 +150,9 @@ class PublishingDeployTests(DeployCase):
                          ({PLUGIN_ID: self.tag[1:]},) * 2)
 
     def test_codex_runs_every_hook_from_its_plugin_cache(self):
+        """A test must verify what the code does for its client, never how it does it."""
         cache = self.scratch.codex_home / "plugins" / "cache" / "adw-light" / "adw-light"
-        runners = {(event, command.split()[1].startswith(str(cache) + "/"))
+        runners = {(event, shlex.split(command)[0].startswith(str(cache) + "/"))
                    for event, command in hook_commands(self.scratch.codex_home / "hooks.json")}
         self.assertEqual(runners, {(event, True) for event in CODEX_EVENTS})
 
