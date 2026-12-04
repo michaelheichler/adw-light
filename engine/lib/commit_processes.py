@@ -6,15 +6,42 @@ from time import monotonic
 from typing import Any, NamedTuple
 
 try:
-    from .commit_inputs import PLAIN_COMMIT, STALE_SCRIPT, UnreadableCommit
+    from .commit_inputs import COMMIT_WORD_RE, PLAIN_COMMIT, STALE_SCRIPT, UnreadableCommit
+    from .shell_syntax import SHELL_C_INTERPRETERS, _basename, _payload_command_index
 except ImportError:
-    from commit_inputs import PLAIN_COMMIT, STALE_SCRIPT, UnreadableCommit
+    from commit_inputs import COMMIT_WORD_RE, PLAIN_COMMIT, STALE_SCRIPT, UnreadableCommit
+    from shell_syntax import SHELL_C_INTERPRETERS, _basename, _payload_command_index
 
 MAX_STEPS = 150000
 MAX_SECONDS = 8.0
 MAX_ROUNDS = 3
 UNSETTLED = f"This command runs scripts in a loop that the commit gate cannot settle. {PLAIN_COMMIT}"
 TOO_LARGE = f"This command is too large for the commit gate to read in time. {PLAIN_COMMIT}"
+RUNNER_INPUT = (
+    "This command hands its input to a command runner such as xargs or find -exec, "
+    f"so the commit gate cannot read the command it runs. {PLAIN_COMMIT}"
+)
+INPUT_RUNNERS = frozenset({"xargs", "parallel"})
+FIND_ACTIONS = frozenset({"-exec", "-execdir", "-ok", "-okdir"})
+
+
+def is_runner_hiding_command(words: list[str]) -> bool:
+    index = _payload_command_index(words)
+    if index >= len(words):
+        return False
+    runner = _basename(words[index])
+    operands = words[index + 1:]
+    if runner == "find":
+        actions = [index for index, word in enumerate(operands) if word in FIND_ACTIONS]
+        operands = operands[actions[0] + 1:] if actions else []
+    elif runner not in INPUT_RUNNERS:
+        return False
+    return any(_is_shell_or_commit(word) for word in operands)
+
+
+def _is_shell_or_commit(word: str) -> bool:
+    name = _basename(word)
+    return name in SHELL_C_INTERPRETERS or name == "git" or COMMIT_WORD_RE.search(word) is not None
 
 
 class Touched(set):

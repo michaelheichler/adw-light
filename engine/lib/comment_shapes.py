@@ -6,11 +6,15 @@ from pathlib import Path
 from typing import NamedTuple
 
 try:
+    from . import language_index
     from .comment_reason import content_words, restates, states_why
     from .findings import finding_row
+    from .language_policy import LanguageName
 except ImportError:
+    import language_index
     from comment_reason import content_words, restates, states_why
     from findings import finding_row
+    from language_policy import LanguageName
 
 WORDS_FILE = Path(__file__).with_name("comment_shape_words.json")
 WORDS: dict = json.loads(WORDS_FILE.read_text(encoding="utf-8"))
@@ -48,10 +52,10 @@ REDUNDANT_CODE_RES = (
     re.compile(r"\bcatch\s*(?:\([^)]*\))?\s*\{\s*\}|\bexcept\b[^:]*:\s*(?:pass|\.\.\.)\s*$"),
     re.compile(r"^\s*(?:this\.|self\.)?(\w+)\s*=\s*(?:this\.|self\.)?\1\s*;?\s*$"),
 )
-SLASH_COMMENT_EXTS = frozenset({
-    ".c", ".cc", ".cpp", ".cxx", ".h", ".hpp", ".cs", ".java", ".kt", ".kts", ".scala", ".groovy", ".gradle",
-    ".go", ".rs", ".swift", ".dart", ".php", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".vue", ".svelte",
-})
+SLASH_COMMENT_LANGUAGES = frozenset(map(LanguageName, (
+    "C", "C++", "C#", "Java", "Kotlin", "Scala", "Groovy", "Gradle", "Go", "Rust", "Swift", "Dart", "PHP",
+    "JavaScript", "TypeScript", "TSX", "Vue", "Svelte",
+)))
 INLINE_SLASH_RE = re.compile(r"(?<=\s)//(?!/)\s*(?P<body>.*)$")
 QUOTE_RE = re.compile(r"(?<!\\)[\"'`]")
 TAG_RE = re.compile(r"^(?P<tag>[A-Za-z]+)\b(?P<rest>.*)$", re.DOTALL)
@@ -108,12 +112,24 @@ SHAPE_PASSED_RULES = frozenset({"what_comment", "weak_why_comment", "prose_comme
 CONTINUATION_PASSED_RULES = frozenset({"commented_code"})
 DOC_BLOCK_OPEN = "/**"
 AGENT_AUTHORS = frozenset(name.lower() for name in WORDS["agent_authors"])
+HUMAN_AUTHORS_KEY = "human_authors"
+NO_AUTHORS: frozenset[str] = frozenset()
 
 
-def comment_shape_findings(path: str, rows: list[CommentRow], lines: list[str]) -> list[dict]:
+def human_authors(cfg: dict) -> frozenset[str]:
+    listed = cfg.get(HUMAN_AUTHORS_KEY)
+    if type(listed) is not list:
+        return NO_AUTHORS
+    named = (name.strip() for name in listed if type(name) is str)
+    return frozenset(name.casefold() for name in named if name)
+
+
+def comment_shape_findings(
+    path: str, rows: list[CommentRow], lines: list[str], humans: frozenset[str] = NO_AUTHORS
+) -> list[dict]:
     findings = []
     for comment in _logical_comments(rows, lines):
-        findings.extend(_judged(path, comment))
+        findings.extend(_judged(path, comment, humans))
     return findings
 
 
@@ -148,7 +164,7 @@ def well_formed_marker(text: str) -> bool:
 
 
 def inline_slash_rows(path: str, lines: list[str], skip: set[int], directive: re.Pattern[str]) -> list[CommentRow]:
-    if Path(path.lower()).suffix not in SLASH_COMMENT_EXTS:
+    if language_index.resolve(path).language not in SLASH_COMMENT_LANGUAGES:
         return []
     rows = []
     for number, line in enumerate(lines, 1):
@@ -199,11 +215,11 @@ def _following(lines: list[str], last: int, numbers: set[int]) -> str:
     return ""
 
 
-def _judged(path: str, comment: Logical) -> list[dict]:
+def _judged(path: str, comment: Logical, humans: frozenset[str]) -> list[dict]:
     marker = _marker_problem(comment.text)
     if marker is not None:
         marker = marker or _wrap_problem(comment, 1).replace("Comment", "Work marker")
-        rows = [finding_row("comment", AGENT_RULE, comment.line, "Work marker names an AI agent as its author in " + path, comment.snippet, AGENT_ACTION)] if _agent_author(comment.text) else []
+        rows = [finding_row("comment", AGENT_RULE, comment.line, "Work marker names an AI agent as its author in " + path, comment.snippet, AGENT_ACTION)] if _agent_author(comment.text, humans) else []
         return rows + ([finding_row("comment", MARKER_RULE, comment.line, marker + path, comment.snippet, MARKER_ACTION)] if marker else [])
     problem = _shape_problem(comment)
     return [finding_row("comment", SHAPE_RULE, comment.line, problem + path, comment.snippet, SHAPE_ACTION)] if problem else []
@@ -237,10 +253,12 @@ def _marker_problem(text: str) -> str | None:
     return _marker_body_problem(upper, rest[1:].strip())
 
 
-def _agent_author(text: str) -> bool:
+def _agent_author(text: str, humans: frozenset[str]) -> bool:
     match = TAG_RE.match(text)
     author = AUTHOR_RE.match(match.group("rest").lstrip()) if match else None
-    return bool(author) and any(word.lower() in AGENT_AUTHORS for word in AUTHOR_WORD_RE.findall(author.group("author")))
+    if author is None or author.group("author").strip().casefold() in humans:
+        return False
+    return any(word.lower() in AGENT_AUTHORS for word in AUTHOR_WORD_RE.findall(author.group("author")))
 
 
 def _marker_body_problem(tag: str, body: str) -> str:

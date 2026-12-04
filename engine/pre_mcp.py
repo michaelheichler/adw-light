@@ -11,7 +11,7 @@ from pathlib import Path
 from lib import session_state
 from lib.config import StorageRoots
 from lib.hookio import (
-    PARSE_FAILURE, UNREADABLE_PAYLOAD, allow, claude_pretool_response, config_failure, deny, payload_failure,
+    PARSE_FAILURE, UNREADABLE_PAYLOAD, advise, allow, claude_pretool_response, config_failure, deny, payload_failure,
     read_payload, write_payload,
 )
 from lib.mcp_health import (
@@ -82,7 +82,7 @@ def _record_backoff(
         rule="server_backoff",
         path=server,
         tool_use_id=context.payload["tool_use_id"],
-        outcome="block",
+        outcome="inject",
         duration_ms=0,
         turn_id=turn_id,
         root=context.roots.ledger,
@@ -179,12 +179,14 @@ def _backoff_response(context: McpRunContext, turn_id: str) -> dict:
         return allow()
     count, deadline = active
     noun = "failure" if count == 1 else "failures"
-    reason = (
-        f"MCP server {server} is unavailable after {count} {noun} until {deadline:.3f}. "
-        "Fix the provider root cause or retry after expiry."
+    remaining = math.ceil(deadline - current_time)
+    message = (
+        f"MCP server {server} had {count} {noun} "
+        f"and stays in backoff for {remaining} more seconds. "
+        "The call runs, so check the provider before you rely on its result."
     )
     _record_backoff(context, server, turn_id)
-    return deny(reason)
+    return advise(message, PRE_TOOL_EVENT)
 
 
 def _pre_mcp_gate(context: McpRunContext, turn_id: str) -> dict:

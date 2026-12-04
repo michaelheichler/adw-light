@@ -3,33 +3,26 @@ from __future__ import annotations
 import functools
 import glob
 import os
-import re
 import subprocess
 import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path
+
+try:
+    from .git_errors import GitPortError, NotARepository
+except ImportError:
+    from git_errors import GitPortError, NotARepository
 
 LIST_SECONDS = 2
 GREP_SECONDS = 5
 LITERAL_MAGIC = ":(literal)"
 NO_REPOSITORY = "not a git repository"
 NO_REPOSITORY_EXIT = 128
+IGNORE_RESULT_EXITS = frozenset({0, 1})
 GREP_REVISION = "HEAD"
 SNAPSHOT_SECONDS = 5
-OBJECT_ID = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
-TIP_FORMAT = "--format=%(objectname) %(objecttype) %(*objectname) %(*objecttype) %(refname)"
-ROOT_REFS = [True]
-
-
-def _commit_tips(text: str) -> dict[str, str]:
-    tips = {}
-    for line in text.splitlines():
-        fields = line.split(" ", 4)
-        if len(fields) == 5 and fields[1] == "commit":
-            tips[fields[4]] = fields[0]
-        elif len(fields) == 5 and fields[3] == "commit":
-            tips[fields[4]] = fields[2]
-    return tips
+ATTRIBUTE_SECONDS = 5
+UNSPECIFIED = "unspecified"
 
 
 @functools.lru_cache(maxsize=512)
@@ -54,26 +47,6 @@ def _git_list(arguments: list[str], directory: Path, timeout: int = LIST_SECONDS
     except (OSError, subprocess.SubprocessError):
         return None
     return [path for path in listed.stdout.split("\0") if path] if listed.returncode == 0 else None
-
-
-def _batch_blobs(data: bytes, paths: list[str]) -> dict[str, bytes]:
-    blobs, offset = {}, 0
-    for path in paths:
-        end = data.find(b"\n", offset)
-        if end < 0:
-            break
-        header = data[offset:end]
-        offset = end + 1
-        if header.endswith((b" missing", b" ambiguous")):
-            continue
-        fields = header.split(b" ")
-        if len(fields) != 3 or not fields[2].isdigit():
-            break
-        size = int(fields[2])
-        if fields[1] == b"blob":
-            blobs[path] = data[offset:offset + size]
-        offset += size + 1
-    return blobs
 
 
 def _tree_blob(entry: str) -> tuple[str, str]:
@@ -145,52 +118,64 @@ def _baseline(root: Path, args: list[str], until: float | None, stdin: str | Non
     return result.stdout
 
 
-def _ancestry(root: Path, revision: str, head: str, until: float | None) -> bool | None:
-    try:
-        from .baseline import GIT_TIMEOUT_SECONDS, remaining
-    except ImportError:
-        from baseline import GIT_TIMEOUT_SECONDS, remaining
-    left = remaining(until)
-    timeout = GIT_TIMEOUT_SECONDS if left is None else min(GIT_TIMEOUT_SECONDS, left)
-    try:
-        done = subprocess.run(["git", "merge-base", "--is-ancestor", revision, head], cwd=str(root),
-                              capture_output=True, timeout=timeout, check=False)
-    except subprocess.TimeoutExpired:
-        remaining(until)
-        return None
-    except (OSError, subprocess.SubprocessError):
-        return None
-    return {0: True, 1: False}.get(done.returncode)
-
-
-def _not_repository(reason: str) -> Exception:
-    try:
-        from .fixture_prose import NotARepository
-    except ImportError:
-        from fixture_prose import NotARepository
-    return NotARepository(reason)
+def _failure(root: Path, args: Sequence[str]) -> GitPortError:
+    return GitPortError(f"git {' '.join(args)} failed in {root}")
 
 
 def _listing(root: Path, args: list[str], index_file: Path | None = None, *, empty: int | None = None) -> list[str]:
     try:
         done = subprocess.run(["git", *args], cwd=root, capture_output=True, env=_env(index_file), timeout=30)
     except FileNotFoundError as exc:
-        raise _not_repository("git is not available") from exc
+        raise NotARepository("git is not available") from exc
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise _failure(root, args[:1]) from exc
     if done.returncode == empty:
         return []
     if done.returncode == 128:
-        raise _not_repository(str(root))
+        raise NotARepository(str(root))
     if done.returncode:
-        raise OSError(f"git {args[0]} failed in {root}")
+        raise _failure(root, args[:1])
     return [p for p in done.stdout.decode("utf-8", "surrogateescape").split("\0") if p]
 
 
+def _attribute_rows(output: str) -> list[tuple[str, str, str]]:
+    fields = output.split("\0")
+    return list(zip(fields[0::3], fields[1::3], fields[2::3], strict=False))
+
+
 def _strict(root: Path, args: list[str], index_file: Path | None = None) -> str | None:
-    done = subprocess.run(["git", *args], cwd=root, capture_output=True, text=True, env=_env(index_file), timeout=30)
+    try:
+        done = subprocess.run(
+            ["git", *args], cwd=root, capture_output=True, text=True, env=_env(index_file),
+            timeout=30, check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise _failure(root, args[:1]) from exc
     if done.returncode == 128 and "not a git repository" in done.stderr.lower():
         return None
-    done.check_returncode()
+    if done.returncode:
+        raise _failure(root, args[:1])
     return done.stdout
+
+
+def _index_read(
+    command: list[str], root: Path, env: dict[str, str] | None, limit: int | None,
+) -> bytes:
+    if limit is None:
+        done = subprocess.run(
+            command, cwd=root, env=env, capture_output=True, check=True, timeout=30,
+        )
+        return done.stdout
+    pipes = {"stdout": subprocess.PIPE, "stderr": subprocess.DEVNULL}
+    with subprocess.Popen(command, cwd=root, env=env, **pipes) as process:
+        try:
+            wanted = max(limit, 1)
+            data = process.stdout.read(wanted) if process.stdout else b""
+            if len(data) < wanted and process.wait(timeout=30):
+                raise subprocess.CalledProcessError(process.returncode, command)
+            return data[:limit]
+        finally:
+            process.kill()
 
 
 class CliGitView:
@@ -248,36 +233,6 @@ class CliGitView:
     def head_bytes(self, root: Path, path: str) -> bytes | None:
         return _optional_bytes(root, "show", f"HEAD:{path}")
 
-    def head_blobs(self, root: Path, paths: Sequence[str], *, until: float | None = None) -> dict[str, bytes] | None:
-        return self.revision_blobs(root, "HEAD", paths, until=until)
-
-    def tree_changes(self, root: Path, old: str, new: str, *, until: float | None = None) -> list[str] | None:
-        if not OBJECT_ID.fullmatch(old) or not OBJECT_ID.fullmatch(new):
-            return None
-        raw = _bounded_bytes(root, ["diff-tree", "-r", "--no-renames", "--name-only", "-z", old, new, "--"], until)
-        return None if raw is None else [os.fsdecode(name) for name in raw.split(b"\0") if name]
-
-    def revision_blobs(self, root: Path, revision: str, paths: Sequence[str], *,
-                       until: float | None = None) -> dict[str, bytes] | None:
-        if revision != "HEAD" and not OBJECT_ID.fullmatch(revision):
-            return None
-        plain = [path for path in dict.fromkeys(paths) if "\n" not in path and "\r" not in path]
-        left = SNAPSHOT_SECONDS if until is None else min(SNAPSHOT_SECONDS, until - time.monotonic())
-        if left <= 0:
-            return None
-        request = b"".join(revision.encode() + b":" + os.fsencode(path) + b"\n" for path in plain)
-        try:
-            done = subprocess.run(["git", "cat-file", "--batch"], cwd=root, input=request, capture_output=True,
-                                  timeout=left, check=False)
-        except (OSError, subprocess.SubprocessError):
-            return None
-        if done.returncode != 0:
-            return None
-        blobs = _batch_blobs(done.stdout, plain)
-        for path in paths:
-            if path not in plain and (content := _optional_bytes(root, "show", f"{revision}:{path}")) is not None:
-                blobs[path] = content
-        return blobs
 
     def clean_blob_ids(self, root: Path) -> dict[str, str] | None:
         dirty = _git_list(["status", "--porcelain=v1", "-z", "--untracked-files=no", "--no-renames"], root, SNAPSHOT_SECONDS)
@@ -323,12 +278,44 @@ class CliGitView:
     def ignored_paths(self, root: Path, paths: Sequence[str]) -> set[str]:
         if not paths:
             return set()
+        args = ["check-ignore", "--stdin", "-z"]
         try:
-            result = subprocess.run(["git", "check-ignore", "--stdin", "-z"], cwd=root, input="\0".join(paths) + "\0",
-                                    capture_output=True, text=True, timeout=5)
-        except (OSError, subprocess.SubprocessError):
+            result = subprocess.run(["git", *args], cwd=root, input="\0".join(paths) + "\0",
+                                    capture_output=True, text=True, timeout=5, check=False)
+        except FileNotFoundError:
             return set()
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise _failure(root, args[:1]) from exc
+        if result.returncode == NO_REPOSITORY_EXIT and NO_REPOSITORY in result.stderr:
+            return set()
+        if result.returncode not in IGNORE_RESULT_EXITS:
+            raise _failure(root, args[:1])
         return set(paths).intersection(name for name in result.stdout.split("\0") if name)
+
+    def attributes(
+        self, root: Path, paths: Sequence[str], names: Sequence[str],
+    ) -> dict[str, dict[str, str]]:
+        found: dict[str, dict[str, str]] = {path: {} for path in paths}
+        if not paths or not names:
+            return found
+        args = ["check-attr", "-z", "--stdin", *names]
+        try:
+            done = subprocess.run(
+                ["git", *args], cwd=root, input="\0".join(paths) + "\0", capture_output=True,
+                text=True, errors="surrogateescape", timeout=ATTRIBUTE_SECONDS, check=False,
+            )
+        except FileNotFoundError as exc:
+            raise NotARepository("git is not available") from exc
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise _failure(root, args[:1]) from exc
+        if done.returncode == NO_REPOSITORY_EXIT:
+            raise NotARepository(str(root))
+        if done.returncode:
+            raise _failure(root, args[:1])
+        for path, name, value in _attribute_rows(done.stdout):
+            if path in found and value != UNSPECIFIED:
+                found[path][name] = value
+        return found
 
     def is_unchanged(self, root: Path, path: str) -> bool:
         return _optional(root, "diff", "--quiet", "HEAD", "--", path, timeout=5) is not None
@@ -356,73 +343,20 @@ class CliGitView:
         return _baseline(root, args, until) if until is not None or (timeout == 2 and errors == "replace") else _optional(root, *args, errors=errors, timeout=timeout)
 
     def index_bytes(self, root: Path, path: str, index_file: Path | None = None, *, limit: int | None = None) -> bytes:
-        command = ["git", "show", ":" + path]
-        if limit is None:
-            return subprocess.run(command, cwd=root, env=_env(index_file), capture_output=True, check=True, timeout=30).stdout
-        if limit < 0:
+        if limit is not None and limit < 0:
             raise ValueError("negative byte limit")
-        with subprocess.Popen(command, cwd=root, env=_env(index_file), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as process:
-            try:
-                return process.stdout.read(limit) if process.stdout else b""
-            finally:
-                process.kill()
+        command = ["git", "show", ":" + path]
+        try:
+            return _index_read(command, root, _env(index_file), limit)
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise _failure(root, command[1:]) from exc
 
     def index_text(self, root: Path, path: str, index_file: Path | None = None) -> str | None:
         try:
             return self.index_bytes(root, path, index_file).decode("utf-8", "replace")
-        except (OSError, subprocess.SubprocessError):
+        except GitPortError:
             return None
 
-    def commit_bytes(self, root: Path, revision: str, path: str, *, until: float | None = None) -> bytes | None:
-        if revision.startswith("-"):
-            return None
-        return _bounded_bytes(root, ["cat-file", "blob", f"{revision}:{path}"], until)
-
-    def commit_head(self, root: Path, *, until: float | None = None) -> str | None:
-        text = _baseline(root, ["rev-parse", "--revs-only", "--verify", "HEAD"], until)
-        if text is not None:
-            return text.strip()
-        ref = _baseline(root, ["symbolic-ref", "--quiet", "HEAD"], until)
-        return "" if ref and _baseline(root, ["for-each-ref", ref.strip()], until) == "" else None
-
-    def head_tips(self, root: Path, *, until: float | None = None) -> tuple[str, dict[str, str]] | None:
-        if ROOT_REFS:
-            text = _baseline(root, ["for-each-ref", "--include-root-refs", TIP_FORMAT], until)
-            if text is not None:
-                tips = _commit_tips(text)
-                return tips.get("HEAD", ""), {name: tip for name, tip in tips.items() if name.startswith("refs/")}
-            ROOT_REFS.clear()
-        head = self.commit_head(root, until=until)
-        tips = self.ref_tips(root, until=until) if head is not None else None
-        return None if head is None or tips is None else (head, tips)
-
-    def ref_tips(self, root: Path, *, until: float | None = None) -> dict[str, str] | None:
-        text = _baseline(root, ["for-each-ref", TIP_FORMAT], until)
-        return None if text is None else _commit_tips(text)
-
-    def new_commits(self, root: Path, tips: Sequence[str], known: Sequence[str], *, since: int, limit: int,
-                    until: float | None = None) -> list[str] | None:
-        if not all(OBJECT_ID.fullmatch(name) for name in (*tips, *known)):
-            return None
-        if not tips:
-            return []
-        lines = [*tips, *("^" + name for name in known)]
-        args = ["rev-list", f"--max-count={limit}", *([f"--max-age={since}"] if since > 0 else []), "--stdin"]
-        text = _baseline(root, args, until, "\n".join(lines) + "\n")
-        return None if text is None else text.split()
-
-    def commit_reachable(self, root: Path, revision: str, *, until: float | None = None) -> bool | None:
-        if not OBJECT_ID.fullmatch(revision):
-            return None
-        branches = _baseline(root, ["for-each-ref", "--count=1", f"--contains={revision}", "--format=%(refname)", "refs/heads"], until)
-        if branches is None:
-            return None
-        if branches.strip():
-            return True
-        head = self.commit_head(root, until=until)
-        if not head:
-            return None if head is None else False
-        return _ancestry(root, revision, head, until)
 
     def commit_message(self, root: Path, revision: str, *, until: float | None = None) -> str | None:
         args = ["show", "--no-notes", "--no-show-signature", "-s", "--pretty=format:%B", "--end-of-options", revision, "--"]
@@ -437,15 +371,6 @@ class CliGitView:
         fields = iter(raw.rstrip(b"\0").split(b"\0"))
         return [os.fsdecode(name) for meta, name in zip(fields, fields) if meta.split()[1] != b"160000"]
 
-    def commit_removed_paths(self, root: Path, revision: str, *, until: float | None = None) -> list[str] | None:
-        args = ["diff-tree", "--root", "--diff-merges=first-parent", "--no-commit-id", "--no-renames", "-r", "--name-only",
-                "-z", "--diff-filter=D", "--end-of-options", revision, "--"]
-        raw = _bounded_bytes(root, args, until)
-        return None if raw is None else [os.fsdecode(name) for name in raw.split(b"\0") if name]
-
-    def commit_time(self, root: Path, commit: str) -> int | None:
-        text = None if commit.startswith("-") else _optional(root, "show", "-s", "--format=%ct", commit)
-        return int(text.strip()) if text and text.strip().isdigit() else None
 
     def resolve_commit(self, root: Path, spec: str) -> str | None:
         text = _optional(root, "rev-parse", "--verify", "--quiet", "--end-of-options", spec + "^{commit}")
@@ -469,8 +394,11 @@ class CliGitView:
         return _optional(root, "merge-base", "--is-ancestor", commit, descendant) is not None
 
     def config_value(self, root: Path, key: str, *, flags: Sequence[str] = (), env: Mapping[str, str] | None = None) -> str | None:
-        done = subprocess.run(["git", *flags, "config", "--get", key], cwd=root, env=env,
-                              capture_output=True, text=True, timeout=30)
+        try:
+            done = subprocess.run(["git", *flags, "config", "--get", key], cwd=root, env=env,
+                                  capture_output=True, text=True, timeout=30)
+        except (OSError, subprocess.SubprocessError):
+            return None
         return done.stdout.strip() if done.returncode == 0 else None
 
     def config_entries(self, root: Path, pattern: str, *, file: str | None = None) -> list[str] | None:

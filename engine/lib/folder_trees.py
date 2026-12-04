@@ -11,13 +11,22 @@ except ImportError:
 import time
 from typing import NamedTuple
 
-from .find_matches import MAX_ENTRIES, MAX_SECONDS
-from .protected import CONFIG_SEAL_BASENAME, WIRING_FILES
-from .shell_expansion import Expansions, Tree
-from .shell_syntax import _bare, _basename, _command_word_index, _without_redirects
-from .temp_scope import Directories, EXPANDING_RE, joined_paths, segment_directories
-from . import git_port
-from .tests_policy import outside_project, project_root, temp_scratch_repo
+try:
+    from .find_matches import MAX_ENTRIES, MAX_SECONDS
+    from .protected import CONFIG_SEAL_BASENAME, WIRING_FILES
+    from .shell_expansion import Expansions, Tree
+    from .shell_syntax import _bare, _basename, _command_word_index, _without_redirects
+    from .temp_scope import Directories, EXPANDING_RE, joined_paths, segment_directories
+    from . import git_port
+    from .tests_policy import outside_project, project_root, temp_scratch_repo
+except ImportError:
+    from find_matches import MAX_ENTRIES, MAX_SECONDS
+    from protected import CONFIG_SEAL_BASENAME, WIRING_FILES
+    from shell_expansion import Expansions, Tree
+    from shell_syntax import _bare, _basename, _command_word_index, _without_redirects
+    from temp_scope import Directories, EXPANDING_RE, joined_paths, segment_directories
+    import git_port
+    from tests_policy import outside_project, project_root, temp_scratch_repo
 
 TREE_VERBS = frozenset({"rm", "mv", "rsync"})
 RECURSIVE_FLAGS = frozenset({"-r", "-R", "--recursive"})

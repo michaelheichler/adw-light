@@ -13,12 +13,15 @@ try:
         git_globs,
         git_port,
         host,
+        language_index,
         payloads,
+        reporting,
         temp_scope,
         test_units,
     )
-    from .findings import Finding
-    from .markup import MARKDOWN_EXTS
+    from .findings import Finding, Outcome
+    from .language_policy import Kind
+    from .not_checked import not_checked_row
     from .path_policy import anchored_identity, exited_project, marked_project
     from .protected import authorized
     from .regular_file import read_regular_text
@@ -28,11 +31,14 @@ except ImportError:
     import git_globs
     import git_port
     import host
+    import language_index
     import payloads
+    import reporting
     import temp_scope
     import test_units
-    from findings import Finding
-    from markup import MARKDOWN_EXTS
+    from findings import Finding, Outcome
+    from language_policy import Kind
+    from not_checked import not_checked_row
     from path_policy import anchored_identity, exited_project, marked_project
     from protected import authorized
     from regular_file import read_regular_text
@@ -46,12 +52,15 @@ FIXTURE_DIRS = frozenset({"testdata", "__snapshots__", "__fixtures__", "__mocks_
 TEST_DIRS = frozenset({"tests", "__tests__", "test", "spec"}) | FIXTURE_DIRS
 NESTED_FIXTURE_DIR = "fixtures"
 CONFTEST = "conftest.py"
-DOC_EXTS = MARKDOWN_EXTS | {".rst", ".txt", ".adoc"}
 PROJECT_MARKER = ".git"
 IGNORE_FILE = ".gitignore"
 INFO_EXCLUDE_PREFIX = ".git/"
 GIT_SECONDS = 5
-UNRESOLVED_DETAIL = "Shell command may change tests it does not name: "
+UNRESOLVED_REASON = "unresolved_test_targets"
+UNRESOLVED_HOOK = "pre_bash"
+UNREAD_REMOVAL_HOOK = "tests_policy"
+UNREAD_REMOVAL_REASON = "unread_test_removal"
+UNREAD_REMOVAL_DETAIL = "Edit removes test declarations that no test reader could confirm, in "
 UNTYPED_DETAIL = "Test write by a subagent whose hook payload names no agent type, in "
 _TEST_NAME_RE = re.compile(
     r"^(?:test_.+\.py|.+_test\.py|conftest\.py|.+_test\.go|.+_spec\.rb"
@@ -197,8 +206,12 @@ def _held_by_suite(change: PendingChange, root: str | None) -> bool:
     return bool(texts) and (suite or name == CONFTEST)
 
 
+def is_document(path: str) -> bool:
+    return language_index.resolve(path).kind is Kind.PROSE
+
+
 def _document(path: str, root: str | None) -> bool:
-    return PurePath(path.lower()).suffix in DOC_EXTS and not in_fixture_dir(path, root)
+    return is_document(path) and not in_fixture_dir(path, root)
 
 
 def _plain_module(change: PendingChange, root: str | None, removed: frozenset[Path]) -> bool:
@@ -319,6 +332,15 @@ def touches_tests(change: PendingChange, root: str | None = None, removed: froze
     return before != inline_test_bodies(change.path, change.after)
 
 
+def is_unread_removal(change: PendingChange, root: str | None = None) -> bool:
+    before, after = change.before, change.after
+    if after is None or change.after_unknown or not before or before == after:
+        return False
+    if ignored_scratch(change.path, root) or is_test_path(change.path, root):
+        return False
+    return declared_tests.unread_tests(change.path, after) < declared_tests.unread_tests(change.path, before)
+
+
 def window_until(settings: dict) -> int:
     value = settings.get(WINDOW_KEY)
     return value if isinstance(value, int) and not isinstance(value, bool) else 0
@@ -369,25 +391,68 @@ def findings(
     untyped = bool(payloads.agent_id(gate.payload)) and not payloads.agent_type(gate.payload)
     detail = UNTYPED_DETAIL if untyped else "Test write in "
     unique: dict[str, dict] = {}
+    unread: list[str] = []
     for change in changes:
         settings = gate.settings if settings_for is None else settings_for(change.path)
         if (opened if settings is gate.settings else gate_open(gate._replace(settings=settings))):
             continue
-        if _project_test_change(change, cwd, removed):
+        placed = _placed(change, cwd)
+        if placed is None:
+            continue
+        if _project_test_change(change, placed, removed):
             unique[change.path.rstrip("/")] = _finding(change.path, detail)
-    unnamed = [] if opened else [_finding(command, UNRESOLVED_DETAIL) for command in unresolved]
-    return [*unique.values(), *unnamed]
+        elif is_unread_removal(change._replace(path=str(placed.path)), placed.root):
+            unread.append(change.path)
+    _record_unread(unread)
+    if not opened:
+        _record_unnamed(unresolved)
+    return list(unique.values())
 
 
-def _project_test_change(change: PendingChange, cwd: Path, removed: frozenset[Path]) -> bool:
+def _record_unread(paths: Iterable[str]) -> None:
+    session_id = reporting.ledger_session_id()
+    for path in dict.fromkeys(paths):
+        row = not_checked_row(
+            session_id=session_id, hook=UNREAD_REMOVAL_HOOK, path=path,
+            reason=UNREAD_REMOVAL_REASON,
+        )
+        row.update(
+            rule=RULE, outcome=Outcome.WOULD_BLOCK.value,
+            detail=UNREAD_REMOVAL_DETAIL + path, snippet=path.strip()[:180],
+        )
+        reporting.append_row(row)
+
+
+def _record_unnamed(commands: Iterable[str]) -> None:
+    session_id = reporting.ledger_session_id()
+    for command in dict.fromkeys(commands):
+        row = not_checked_row(session_id=session_id, hook=UNRESOLVED_HOOK, path=command, reason=UNRESOLVED_REASON)
+        reporting.append_row({**row, "rule": RULE})
+
+
+class _Placed(NamedTuple):
+    path: Path
+    resolved: Path
+    root: str
+
+
+def _placed(change: PendingChange, cwd: Path) -> _Placed | None:
     path = payloads.resolved_path(change.path, cwd)
     resolved = anchored_identity(change.path, cwd)
     exited = exited_project(cwd.absolute())
     returns_to_project = exited is not None and resolved.is_relative_to(exited)
-    if not returns_to_project and external_target_project(resolved, cwd) is None:
-        if outside_project(change.path, str(cwd)) or temp_scratch_repo(change.path, str(cwd)):
-            return False
-    root = target_root(resolved, cwd)
+    unowned = not returns_to_project and external_target_project(resolved, cwd) is None
+    if unowned and _is_outside_or_scratch(change.path, cwd):
+        return None
+    return _Placed(path, resolved, target_root(resolved, cwd))
+
+
+def _is_outside_or_scratch(path: str, cwd: Path) -> bool:
+    return outside_project(path, str(cwd)) or temp_scratch_repo(path, str(cwd))
+
+
+def _project_test_change(change: PendingChange, placed: _Placed, removed: frozenset[Path]) -> bool:
+    path, resolved, root = placed
     return touches_tests(change._replace(path=str(path)), root, removed) or (
         resolved != path and not _same_test_shape(path, resolved, root, removed)
         and touches_tests(change._replace(path=str(resolved)), root, removed)

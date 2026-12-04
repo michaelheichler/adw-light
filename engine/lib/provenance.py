@@ -7,15 +7,16 @@ from collections import Counter
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, field
 from functools import cached_property
-from pathlib import PurePath
 from typing import NamedTuple
 
 try:
     from .comment_rules import _multiline_comment_findings, _normalize_block_comments, _scan_comment_blocks, python_comment_tokens
     from .config import FIXED_OBSERVE_RULES, SCANNER_ALWAYS_BLOCKING_RULES
     from .findings import BLOCK_RULES
-    from .markup import MIXED_LANGUAGE_EXTS
-    from .prose_mask import prose_source
+    from .format_units import UnitKey, unit_key
+    from . import language_index
+    from .language_policy import Kind
+    from .prose_mask import is_tag_markup, prose_source
     from .prose_structure import (
         LIST_ITEM_RE, Paragraph, ProseLine, SentenceSpan, _markdown_prose_lines, _paragraph_groups, sentence_spans,
     )
@@ -26,8 +27,10 @@ except ImportError:
     from comment_rules import _multiline_comment_findings, _normalize_block_comments, _scan_comment_blocks, python_comment_tokens
     from config import FIXED_OBSERVE_RULES, SCANNER_ALWAYS_BLOCKING_RULES
     from findings import BLOCK_RULES
-    from markup import MIXED_LANGUAGE_EXTS
-    from prose_mask import prose_source
+    from format_units import UnitKey, unit_key
+    import language_index
+    from language_policy import Kind
+    from prose_mask import is_tag_markup, prose_source
     from prose_structure import (
         LIST_ITEM_RE, Paragraph, ProseLine, SentenceSpan, _markdown_prose_lines, _paragraph_groups, sentence_spans,
     )
@@ -44,6 +47,10 @@ MAX_UNBROKEN_LINES = 3
 ORDERED_ITEM_RE = re.compile(r"^\s*(\d+)[.)]\s+")
 TERMINAL_RE = re.compile(r"[.!?][\"')\]]*$")
 Check = Callable[[], object]
+
+
+class DiffBudgetError(Exception):
+    pass
 
 
 def _unchecked() -> None:
@@ -81,7 +88,7 @@ def _physical_keys(text: str) -> list[str]:
 
 
 def _prose_file(path: str, text: str) -> bool:
-    return _is_prose(path, text) or PurePath(path.lower()).suffix in MIXED_LANGUAGE_EXTS
+    return _is_prose(path, text) or language_index.resolve(path).kind is Kind.MIXED
 
 
 def _code_units(text: str) -> list[Unit]:
@@ -96,7 +103,7 @@ def _interrupts(line: str, paragraph: Paragraph, in_list: bool) -> bool:
 
 
 def _paragraphs(path: str, lines: list[ProseLine]) -> list[Paragraph]:
-    if PurePath(path.lower()).suffix in MIXED_LANGUAGE_EXTS:
+    if is_tag_markup(path):
         return _paragraph_groups(path, lines)
     found: list[Paragraph] = []
     paragraph: Paragraph = []
@@ -266,8 +273,7 @@ def _diff(old: Sequence[str], new: Sequence[str], check: Check) -> _Diff:
     high = _suffix(old, new, low)
     old_mid, new_mid = old[low:len(old) - high], new[low:len(new) - high]
     if not _affordable(len(old_mid), len(new_mid), check):
-        edits = _wholesale(len(old_mid), len(new_mid), (low, low))
-        return _Diff(edits, _inserted(edits))
+        raise DiffBudgetError
     matched, forced = _aligned(old_mid, new_mid, low)
     return _Diff((*matched, *forced), _unmoved(old, new, matched) | _inserted(forced))
 
@@ -464,11 +470,10 @@ def _baseline_blocks(path: str, before: str, after: str, diff: _Diff) -> set[tup
     return {(new + 1, snippet) for new, old in pairs for snippet in blocks.get(old + 1, ())}
 
 
-def _citation_units(path: str, text: str, check: Check) -> dict[tuple[int, int], tuple[str, ...]]:
+def _citation_units(path: str, text: str, check: Check) -> dict[tuple[int, int], UnitKey]:
     check()
-    lines = text.split("\n")
     rows = check_file(path, text, (principle_citation.RULE_SET,))
-    return {(first, last): tuple(lines[first - 1:last]) for first, last in map(_bounds, rows)}
+    return {(first, last): unit_key(path, text, first, last) for first, last in map(_bounds, rows)}
 
 
 def _inherited_citations(path: str, befores: list[str], after: str, check: Check) -> set[tuple[int, int]]:

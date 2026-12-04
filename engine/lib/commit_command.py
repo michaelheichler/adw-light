@@ -21,7 +21,9 @@ try:
         normalized,
         shell_input,
     )
-    from .commit_processes import MAX_ROUNDS, UNSETTLED, Touched, WalkRun
+    from .commit_processes import (
+        MAX_ROUNDS, RUNNER_INPUT, UNSETTLED, Touched, WalkRun, is_runner_hiding_command,
+    )
     from .commit_segments import (
         alias_definitions as _alias_definitions,
     )
@@ -84,7 +86,9 @@ except ImportError:
         normalized,
         shell_input,
     )
-    from lib.commit_processes import MAX_ROUNDS, UNSETTLED, Touched, WalkRun
+    from lib.commit_processes import (
+        MAX_ROUNDS, RUNNER_INPUT, UNSETTLED, Touched, WalkRun, is_runner_hiding_command,
+    )
     from lib.commit_segments import (
         alias_definitions as _alias_definitions,
     )
@@ -178,10 +182,18 @@ def _walked_calls(command: str | list[str], cwd: Path) -> list[GitCall]:
         walk = _Walk(cwd, 0, Touched(touched, run.reads), run=run, unseen_writes=unseen_writes)
         calls = _calls(command, walk)
         settled = frozenset(walk.touched), walk.unseen_writes
-        if not run.skipped or settled == (touched, unseen_writes):
+        if not run.skipped:
             return calls
+        if settled == (touched, unseen_writes):
+            return _settled_cycle(calls)
         touched, unseen_writes = settled
     raise UnreadableCommit(UNSETTLED)
+
+
+def _settled_cycle(calls: list[GitCall]) -> list[GitCall]:
+    if not any(call.verb == "commit" for call in calls):
+        raise UnreadableCommit(UNSETTLED)
+    return calls
 
 
 _RESULTS: dict[tuple[object, str], tuple[GitCall, ...] | UnreadableCommit] = {}
@@ -482,6 +494,8 @@ def _mkdir_folders(words: list[str], cwd: Path) -> frozenset[Path]:
 
 def _segment_calls(command: Command, walk: _Walk) -> list[GitCall]:
     words = command.words
+    if is_runner_hiding_command(words):
+        raise UnreadableCommit(RUNNER_INPUT)
     payload = _shell_input(command, _scope(walk, walk.feed), walk.run)
     walk.run.check_clock()
     if payload is not None:

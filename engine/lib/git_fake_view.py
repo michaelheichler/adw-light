@@ -4,11 +4,14 @@ import base64
 import hashlib
 import json
 import re
-import subprocess
 from collections.abc import Mapping, Sequence
 from fnmatch import fnmatchcase
-from itertools import islice
 from pathlib import Path
+
+try:
+    from .git_errors import GitPortError, NotARepository
+except ImportError:
+    from git_errors import GitPortError, NotARepository
 
 
 _MAX_BYTES = 8 * 1024 * 1024
@@ -101,7 +104,7 @@ def _repo(data):
 
 
 def _validate_metadata(data):
-    known = {"index", "indexes", "disk", "revisions", "parents", "refs", "times", "messages", "state", "config", "config_files", "ignore", "common_dir"}
+    known = {"index", "indexes", "disk", "revisions", "parents", "refs", "times", "messages", "state", "config", "config_files", "ignore", "common_dir", "attributes"}
     if data.keys() - known:
         raise ValueError("Unknown repository fixture field")
     _text(data.get("common_dir", ".git"))
@@ -109,6 +112,9 @@ def _validate_metadata(data):
         raise ValueError("Expected integer commit times")
     for entries in _map(data.get("config_files", {})).values():
         for value in _map(entries).values():
+            _text(value)
+    for facts in _map(data.get("attributes", {})).values():
+        for value in _map(facts).values():
             _text(value)
     rules = data.get("ignore", [])
     if type(rules) is not list:
@@ -187,10 +193,6 @@ class FakeGitView:
 
     def _listed_index(self, root, index_file=None):
         if self.toplevel(root) is None:
-            try:
-                from .fixture_prose import NotARepository
-            except ImportError:
-                from fixture_prose import NotARepository
             raise NotARepository(str(root))
         return self._index(root, index_file) or {}
 
@@ -202,22 +204,6 @@ class FakeGitView:
     def head_bytes(self, root: Path, path: str) -> bytes | None:
         return (self._revision(root, "HEAD") or {}).get(path)
 
-    def head_blobs(self, root: Path, paths: Sequence[str], *, until: float | None = None) -> dict[str, bytes] | None:
-        return self.revision_blobs(root, "HEAD", paths, until=until)
-
-    def revision_blobs(self, root: Path, revision: str, paths: Sequence[str], *,
-                       until: float | None = None) -> dict[str, bytes] | None:
-        if not self._state(root):
-            return None
-        tree = self._revision(root, revision) or {}
-        return {path: tree[path] for path in paths if path in tree}
-
-    def tree_changes(self, root: Path, old: str, new: str, *, until: float | None = None) -> list[str] | None:
-        _deadline(until)
-        before, after = self._revision(root, old), self._revision(root, new)
-        if before is None or after is None:
-            return None
-        return sorted(path for path in before.keys() | after.keys() if before.get(path) != after.get(path))
 
     def porcelain_status(self, root: Path, *, until: float | None = None) -> list[str] | None:
         state = self._state(root)
@@ -296,6 +282,16 @@ class FakeGitView:
     def ignored_paths(self, root: Path, paths: Sequence[str]) -> set[str]:
         return {p for p in paths if (match := self.ignore_match(root, p)) and not match[1].startswith("!")}
 
+    def attributes(
+        self, root: Path, paths: Sequence[str], names: Sequence[str],
+    ) -> dict[str, dict[str, str]]:
+        fixture = self._state(root).get("attributes", {})
+        wanted = set(names)
+        return {
+            path: {name: value for name, value in fixture.get(path, {}).items() if name in wanted}
+            for path in paths
+        }
+
     def is_unchanged(self, root: Path, path: str) -> bool:
         head = self._scoped(root, self._revision(root, "HEAD"))
         if head is None:
@@ -350,44 +346,14 @@ class FakeGitView:
         blob = (self._index(root, index_file) or {}).get(path)
         if limit is not None and limit < 0:
             raise ValueError("negative byte limit")
-        if blob is None and limit is None:
-            raise subprocess.CalledProcessError(128, ["git", "show", ":" + path])
-        return (blob or b"")[:limit]
+        if blob is None:
+            raise GitPortError(f"git show :{path} failed in {root}")
+        return blob[:limit]
 
     def index_text(self, root: Path, path: str, index_file: Path | None = None) -> str | None:
         blob = (self._index(root, index_file) or {}).get(path)
         return None if blob is None else blob.decode("utf-8", "replace")
 
-    def commit_bytes(self, root: Path, revision: str, path: str, *, until: float | None = None) -> bytes | None:
-        _deadline(until)
-        return (self._revision(root, revision) or {}).get(path)
-
-    def commit_head(self, root: Path, *, until: float | None = None) -> str | None:
-        _deadline(until)
-        return (self.resolve_commit(root, "HEAD") or "") if self._state(root) else None
-
-    def head_tips(self, root: Path, *, until: float | None = None) -> tuple[str, dict[str, str]] | None:
-        head = self.commit_head(root, until=until)
-        tips = self.ref_tips(root, until=until) if head is not None else None
-        return None if head is None or tips is None else (head, tips)
-
-    def ref_tips(self, root: Path, *, until: float | None = None) -> dict[str, str] | None:
-        _deadline(until)
-        refs = self._state(root).get("refs", {}) if self._state(root) else None
-        return None if refs is None else {name: commit for name, commit in refs.items() if name.startswith("refs/")}
-
-    def new_commits(self, root: Path, tips: Sequence[str], known: Sequence[str], *, since: int, limit: int,
-                    until: float | None = None) -> list[str] | None:
-        _deadline(until)
-        seen = {rev for name in known for rev in self._lineage(root, name)}
-        times = self._state(root).get("times", {})
-        fresh = (rev for name in tips for rev in self._lineage(root, name) if rev not in seen)
-        return list(islice(dict.fromkeys(rev for rev in fresh if times.get(rev, since) >= since), limit))
-
-    def commit_reachable(self, root: Path, revision: str, *, until: float | None = None) -> bool | None:
-        _deadline(until)
-        heads = [name for name in self._state(root).get("refs", {}) if name.startswith("refs/heads/")]
-        return any(self.is_ancestor(root, revision, name) for name in (*heads, "HEAD"))
 
     def commit_message(self, root: Path, revision: str, *, until: float | None = None) -> str | None:
         _deadline(until)
@@ -400,17 +366,6 @@ class FakeGitView:
         prior = self._revision(root, revision + "^") or {}
         return sorted(p for p in tree if tree[p] != prior.get(p)) if tree is not None else None
 
-    def commit_removed_paths(self, root: Path, revision: str, *, until: float | None = None) -> list[str] | None:
-        _deadline(until)
-        tree = self._revision(root, revision)
-        prior = self._revision(root, revision + "^") or {}
-        return sorted(path for path in prior if path not in tree) if tree is not None else None
-
-    def commit_time(self, root: Path, commit: str) -> int | None:
-        value = self._state(root).get("times", {}).get(self.resolve_commit(root, commit))
-        if value is not None and type(value) is not int:
-            raise ValueError("Expected integer commit time")
-        return value
 
     def resolve_commit(self, root: Path, spec: str) -> str | None:
         state = self._state(root)

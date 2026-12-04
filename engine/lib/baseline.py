@@ -5,20 +5,21 @@ from collections.abc import Sequence
 from pathlib import Path
 
 try:
-    from . import git_port, imported_baseline
+    from . import git_facts, git_port, imported_baseline, not_checked, reporting
     from .imported_baseline import Check, Snapshot, text_digest
-    from .provenance import OWNED_RULES, Provenance, compare_any
-    from .scanner import scan_all
-    from .regular_file import open_regular, read_regular_text
-    from .scan_input import CONTENT_SAMPLE_BYTES, has_generated_marker
+    from .provenance import OWNED_RULES, DiffBudgetError, Provenance, compare_any
+    from .scanner import PROSE_FINDING_FAMILIES, scan_all
+    from .regular_file import read_regular_text
 except ImportError:
+    import git_facts
     import git_port
     import imported_baseline
+    import not_checked
+    import reporting
     from imported_baseline import Check, Snapshot, text_digest
-    from provenance import OWNED_RULES, Provenance, compare_any
-    from scanner import scan_all
-    from regular_file import open_regular, read_regular_text
-    from scan_input import CONTENT_SAMPLE_BYTES, has_generated_marker
+    from provenance import OWNED_RULES, DiffBudgetError, Provenance, compare_any
+    from scanner import PROSE_FINDING_FAMILIES, scan_all
+    from regular_file import read_regular_text
 
 
 LENGTH_RULES = frozenset({"file_too_long", "unscannable_file"})
@@ -26,6 +27,7 @@ BASELINE_MODES = ("git", "report", "none")
 DEFAULT_BASELINE_MODE = "report"
 GIT_TIMEOUT_SECONDS = 2
 BASELINE_SCAN_BYTES_PER_SECOND = 250_000
+DIFF_BUDGET = "diff_budget"
 Texts = Sequence[str | None]
 
 
@@ -79,24 +81,31 @@ def _line_count(text: str) -> int:
     return len(text.splitlines()) or 1
 
 
-def _inherited_length(before: str, after: str | None) -> bool:
+def _inherited_length(path: Path, before: str, after: str | None) -> bool:
     if after is None:
         return False
-    if _line_count(after) <= _line_count(before):
-        return True
-    return has_generated_marker(before) and has_generated_marker(after)
+    return _line_count(after) <= _line_count(before) or git_facts.current().is_generated(path)
 
 
-def _length_relief(halves: tuple[list[dict], list[dict]], before: str, after: str | None) -> tuple[list[dict], list[dict]]:
+def _length_relief(
+    halves: tuple[list[dict], list[dict]], path: Path, before: str, after: str | None,
+) -> tuple[list[dict], list[dict]]:
     owned, inherited = halves
-    if not _inherited_length(before, after):
+    if not _inherited_length(path, before, after):
         return owned, inherited
     moved = [row for row in owned if row.get("rule") in LENGTH_RULES]
     return [row for row in owned if row.get("rule") not in LENGTH_RULES], inherited + moved
 
 
 def _deadline_check(until: float | None) -> Check:
-    return lambda: remaining(until)
+    return _open_check if until is None else lambda: remaining(until)
+
+
+def _open_check() -> float | None:
+    try:
+        return remaining(None)
+    except OutOfTime as error:
+        raise DiffBudgetError from error
 
 
 def fits_deadline(text: str, check: Check) -> None:
@@ -126,6 +135,27 @@ def colon_ownership(path: str, rows: list[dict], befores: Sequence[str], cfg: di
     return ordinary, [row for row in colons if row["occurrences"] > prior], [row for row in colons if row["occurrences"] <= prior]
 
 
+def _span(row: dict) -> tuple[object, int, int]:
+    first = int(row.get("line") or 1)
+    return row.get("rule"), first, int(row.get("end_line") or first)
+
+
+def _is_prose_run(row: dict) -> bool:
+    _, first, last = _span(row)
+    return last > first and row.get("family") in PROSE_FINDING_FAMILIES
+
+
+def carried_prose_runs(
+    path: str, owned: list[dict], befores: Sequence[str], cfg: dict,
+) -> tuple[list[dict], list[dict]]:
+    if not any(_is_prose_run(row) for row in owned):
+        return owned, []
+    earlier = {_span(row) for before in befores for row in scan_all(path, before, cfg) if _is_prose_run(row)}
+    carried = [row for row in owned if _is_prose_run(row) and _span(row) in earlier]
+    kept = {id(row) for row in carried}
+    return [row for row in owned if id(row) not in kept], carried
+
+
 def split_pending_file(path: Path, rows: list[dict], cfg: dict, after: str, before: str | None = None) -> tuple[list[dict], list[dict]]:
     if not any(row["rule"] == "prose_colon" for row in rows):
         return split_committed(path, rows, cfg, after)
@@ -141,12 +171,13 @@ def _owned_split(path: Path, findings: list[dict], befores: list[str], text: str
         return findings, []
     ordinary, added, carried = colon_ownership(str(path), findings, befores, cfg)
     owned, inherited = partition(ordinary, compare_any(str(path), befores, current, check)) if ordinary else ([], [])
-    return owned + added, inherited + carried
+    owned, runs = carried_prose_runs(str(path), owned, befores, cfg)
+    return owned + added, inherited + carried + runs
 
 
 def _split_texts(path: Path, findings: list[dict], cfg: dict, befores: list[str], text: str | None, check: Check) -> tuple[list[dict], list[dict]]:
-    relieving = next((before for before in befores if _inherited_length(before, text)), befores[0])
-    owned, inherited = _length_relief(_owned_split(path, findings, befores, text, check, cfg), relieving, text)
+    relieving = next((before for before in befores if _inherited_length(path, before, text)), befores[0])
+    owned, inherited = _length_relief(_owned_split(path, findings, befores, text, check, cfg), path, relieving, text)
     return owned, inherited if baseline_mode(cfg) == "report" else []
 
 
@@ -180,33 +211,59 @@ def split_with_snapshot(
     if not findings or baseline_mode(cfg) == "none":
         return findings, []
     check = _deadline_check(until)
-    split = None if snapshot is None else _split_snapshot(path, findings, cfg, snapshot, text, check)
-    if split is not None:
-        return split
-    before = committed_text(path, until)
-    if before is None:
-        return findings, []
-    return _against(path, findings, cfg, before, text, check)
-
-
-def _head(path: Path) -> str:
     try:
-        with open_regular(path) as handle:
-            return handle.read(CONTENT_SAMPLE_BYTES).decode("utf-8", errors="replace")
-    except OSError:
-        return ""
+        if snapshot is not None and (split := _split_snapshot(path, findings, cfg, snapshot, text, check)):
+            return split
+        before = committed_text(path, until)
+        if before is None:
+            return _outside_hunk(path, findings, cfg, text)
+        return _against(path, findings, cfg, before, text, check)
+    except DiffBudgetError:
+        _note_diff_budget(path)
+        return [], findings if baseline_mode(cfg) == "report" else []
+
+
+def _hunk_lines(parts: list[str], current: str) -> set[int] | None:
+    lines: set[int] = set()
+    for part in filter(None, parts):
+        start = current.find(part)
+        if start < 0:
+            return None
+        first = current.count("\n", 0, start) + 1
+        lines.update(range(first, first + part.count("\n") + 1))
+    return lines
+
+
+def _has_hunk_line(row: dict, lines: set[int]) -> bool:
+    _, first, last = _span(row)
+    return not lines.isdisjoint(range(first, last + 1))
+
+
+def _outside_hunk(
+    path: Path, findings: list[dict], cfg: dict, text: str | None,
+) -> tuple[list[dict], list[dict]]:
+    parts = imported_baseline.edited_hunk(cfg, path)
+    current = None if parts is None else _current(path, text)
+    lines = None if parts is None or current is None else _hunk_lines(parts, current)
+    if lines is None:
+        return findings, []
+    owned = [row for row in findings if row.get("rule") in OWNED_RULES or _has_hunk_line(row, lines)]
+    kept = {id(row) for row in owned}
+    outside = [row for row in findings if id(row) not in kept]
+    return owned, outside if baseline_mode(cfg) == "report" else []
+
+
+def _note_diff_budget(path: Path) -> None:
+    if reporting.ledger_session_id():
+        not_checked.record_not_checked("baseline", str(path), DIFF_BUDGET)
+
 
 
 def _inherited_fallback(path: Path, snapshot: Snapshot | None, until: float | None) -> bool:
     check = _deadline_check(until)
     if snapshot is not None and imported_baseline.file_digest(path, check) == snapshot.digest:
         return True
-    if not has_generated_marker(_head(path)):
-        return False
-    before = None if snapshot is None else snapshot.read(check)
-    if before is None:
-        before = committed_text(path, until)
-    return before is not None and has_generated_marker(before)
+    return git_facts.current().is_generated(path)
 
 
 def split_fallback(path: Path, rows: list[dict], cfg: dict, *, until: float | None = None) -> tuple[list[dict], list[dict]]:

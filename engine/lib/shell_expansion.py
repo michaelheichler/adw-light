@@ -15,9 +15,9 @@ try:
     from .shell_unfold import SPLITTER_RE
 except ImportError:
     import git_port
-    from lib.shell_lines import command_lines
-    from lib.shell_syntax import RESERVED_PREFIXES, SEPARATORS, _bare, _command_word_index, _is_quoted, _tokens
+    from shell_lines import command_lines
     from shell_operators import REDIRECT_HEAD_RE
+    from shell_syntax import RESERVED_PREFIXES, SEPARATORS, _bare, _command_word_index, _is_quoted, _tokens
     from shell_text import shell_words
     from shell_unfold import SPLITTER_RE
 

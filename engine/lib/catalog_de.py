@@ -454,6 +454,22 @@ RULES: dict[str, GermanEntry] = {
         "Meldet einen festen Systempfad oder Temp-Pfad, der sich zwischen Rechnern unterscheiden kann",
         "Leite den Pfad bei Bedarf aus der Umgebung ab.",
     ),
+    "commit_unread": GermanEntry(
+        "Commit, den das Gate nicht lesen kann",
+        "Vermerkt einen Commit, den das Gate vor dem Lauf nicht lesen kann, und lässt ihn durch",
+        "Führ git commit als eigenen schlichten Befehl aus, damit das Gate ihn prüfen kann.",
+    ),
+    "comments_unchecked": GermanEntry(
+        "Kommentare, die das Gate nicht prüfen kann",
+        "Vermerkt eine Code-Datei, deren Kommentare keine Grammatik lesen kann, sodass sie"
+        " ungeprüft bleiben und nie blockieren",
+        "Nichts zu tun, die Kommentare dieser Datei bleiben ungeprüft.",
+    ),
+    "write_unproven": GermanEntry(
+        "Payload, den das Gate nicht prüfen kann",
+        "Vermerkt einen eingebetteten Code-Payload, den das Gate nicht als nur lesend belegen kann, und lässt ihn durch",
+        "Schreib Dateien mit dem Write- oder Edit-Werkzeug, damit das Gate den Inhalt prüfen kann.",
+    ),
     "wording_assertion": GermanEntry(
         "Test prüft Wortlaut",
         "Blockiert einen Test, dessen erwarteter Wert ein Satz ist, weil eine Textänderung ihn rot macht, obwohl der Code noch funktioniert",

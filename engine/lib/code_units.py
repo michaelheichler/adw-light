@@ -8,15 +8,15 @@ from typing import NamedTuple
 
 try:
     from .config_roots import grammar_cache_root
-    from .language_layer import language_of, layer_for
-    from .language_model import PYTHON, CodeUnit, UnitMark
+    from .language_layer import PYTHON_NAME, language_of, layer_for
+    from .language_model import CodeUnit, UnitMark
     from .language_shapes import MACRO_ASSERTION_CALL_RE
     from .language_views import code_view
     from .tests_policy import is_test_path
 except ImportError:
     from config_roots import grammar_cache_root
-    from language_layer import language_of, layer_for
-    from language_model import PYTHON, CodeUnit, UnitMark
+    from language_layer import PYTHON_NAME, language_of, layer_for
+    from language_model import CodeUnit, UnitMark
     from language_shapes import MACRO_ASSERTION_CALL_RE
     from language_views import code_view
     from tests_policy import is_test_path
@@ -28,6 +28,7 @@ ASSERTION_RE = re.compile(
     re.IGNORECASE,
 )
 SUITE_ROOT = "suite"
+GO = "Go"
 GO_RECEIVER_RE = re.compile(r"\bfunc\s*\(\s*(\w+)\s+\*?[\w.\[\]]+\s*\)\s*$")
 SUITE_ASSERTIONS = (
     "Equal", "NotEqual", "Exactly", "Same", "NotSame", "NoError", "Error", "True", "False", "Nil", "NotNil",
@@ -53,7 +54,7 @@ class UnitScan(NamedTuple):
 
 def unit_scan(path: str, text: str) -> UnitScan | None:
     language = language_of(path)
-    if language is None or language == PYTHON:
+    if language is None or language == PYTHON_NAME:
         return None
     return _unit_scan(path, language, text, grammar_cache_root())
 
@@ -91,7 +92,7 @@ def _asserts(unit: CodeUnit, text: str, code: str, language: str) -> bool:
         return True
     if MACRO_ASSERTION_CALL_RE.search(code, unit.body, unit.end):
         return True
-    return language == "go" and bool(_suite_assertion_re(text, unit.start).search(code, unit.body, unit.end))
+    return language == GO and bool(_suite_assertion_re(text, unit.start).search(code, unit.body, unit.end))
 
 
 def _suite_assertion_re(text: str, start: int) -> re.Pattern[str]:

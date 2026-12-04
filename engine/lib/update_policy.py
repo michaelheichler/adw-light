@@ -4,12 +4,12 @@ import os
 import pwd
 from pathlib import Path
 
-from .shell_parse import (
-    _basename,
-    _command_word_index,
-    _words,
-)
-from .temp_scope import literal_directory
+try:
+    from .shell_parse import _basename, _command_word_index, _words
+    from .temp_scope import literal_directory
+except ImportError:
+    from shell_parse import _basename, _command_word_index, _words
+    from temp_scope import literal_directory
 
 def _segment_contexts(
     segments: list[list[str]],

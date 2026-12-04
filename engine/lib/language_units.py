@@ -7,12 +7,10 @@ from typing import NamedTuple
 
 try:
     from . import language_layer
-    from .language_model import PYTHON
     from .language_shapes import DART_TEST_CALLS, JS_TEST_HOOKS, SCOPE_ROLES, Role, Shape, callee_parts
     from .test_units import JAVASCRIPT, RUST, Unit
 except ImportError:
     import language_layer
-    from language_model import PYTHON
     from language_shapes import DART_TEST_CALLS, JS_TEST_HOOKS, SCOPE_ROLES, Role, Shape, callee_parts
     from test_units import JAVASCRIPT, RUST, Unit
 
@@ -33,6 +31,7 @@ TEST_CALLS = frozenset({"test", "it", "specify", "scenario"})
 BATS_SUFFIX = ".bats"
 BATS_TEST_RE = re.compile(r'''^[ \t]*@test[ \t]+(?P<name>"[^"\n]*"|'[^'\n]*'|\S+)[ \t]*\{[ \t]*$''', re.MULTILINE)
 BATS_CLOSE_RE = re.compile(r"^\}[ \t]*$", re.MULTILINE)
+TEST_NODE_WORD = "test"
 
 
 class LayerUnits(NamedTuple):
@@ -49,9 +48,22 @@ def named_test_path(path: str) -> bool:
     return bool(CYPRESS_NAME_RE.search(pure.name)) or any(TEST_STEM_RE.search(stem) for stem in stems)
 
 
+def grammar_test_nodes(path: str, text: str) -> int:
+    language = language_layer.language_of(path)
+    if language is None or not language_layer.layer_for(path, language, text).precise:
+        return 0
+    pending = [language_layer.syntax_tree(language, text).root_node]
+    found = 0
+    while pending:
+        node = pending.pop()
+        found += node.is_named and TEST_NODE_WORD in node.type.split("_")
+        pending.extend(node.children)
+    return found
+
+
 def layer_units(path: str, text: str) -> LayerUnits | None:
     language = language_layer.language_of(path)
-    if language is None or language == PYTHON:
+    if language is None or language == language_layer.PYTHON_NAME:
         return None
     named_tests = named_test_path(path) or path.lower().endswith(BATS_SUFFIX)
     if not named_tests and not MARKER_RE.search(text):
@@ -59,7 +71,8 @@ def layer_units(path: str, text: str) -> LayerUnits | None:
     outline = language_layer.outline_for(path, language, text)
     if outline is None:
         return None
-    builder = _Builder(path, text, UNIT_LANGUAGES.get(language, language), outline.shapes, named_tests)
+    grammar = language_layer.grammar_name(language) or language
+    builder = _Builder(path, text, UNIT_LANGUAGES.get(grammar, grammar), outline.shapes, named_tests)
     return LayerUnits(tuple(builder.units()), outline.broken)
 
 

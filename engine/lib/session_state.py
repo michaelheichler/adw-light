@@ -82,6 +82,18 @@ def session_directory(session_id: str, root: str | os.PathLike[str] | None = Non
     return _session_directory(session_id, root)
 
 
+def state_file(session_id: str, root: str | os.PathLike[str] | None = None) -> Path:
+    return _session_directory(session_id, root) / STATE_FILENAME
+
+
+def read_unrepaired(session_id: str, root: str | os.PathLike[str] | None = None) -> dict | None:
+    path = state_file(session_id, root)
+    try:
+        return _parsed_or_empty(path)
+    except (OSError, ValueError, UnicodeDecodeError):
+        return None
+
+
 def read_state(
     session_id: str, root: str | os.PathLike[str] | None = None
 ) -> dict:

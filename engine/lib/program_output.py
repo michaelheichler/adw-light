@@ -10,14 +10,13 @@ from pathlib import Path, PurePath
 try:
     from . import git_port
     from .command_words import COMMAND_WORDS
-    from .markup import LOG_EXTS, PLAIN_TEXT_EXTS
+    from .markup import LOG_EXTS, is_plain_text
 except ImportError:
     import git_port
     from command_words import COMMAND_WORDS
-    from markup import LOG_EXTS, PLAIN_TEXT_EXTS
+    from markup import LOG_EXTS, is_plain_text
 
 OUTPUT_EXTS = LOG_EXTS | frozenset({".out", ".tap"})
-TAP_SUFFIXES = PLAIN_TEXT_EXTS | OUTPUT_EXTS
 GIT_SECONDS = 5
 TAP_VERSION_RE = re.compile(r"TAP version \d+[ \t]*")
 TAP_PLAN_RE = re.compile(r"1\.\.\d+(?:[ \t]+#[ \t].*)?")
@@ -39,9 +38,8 @@ Scan = Callable[[str, str], list[dict]]
 
 
 def exempt_tap(path: str, text: str) -> bool:
-    if PurePath(path.lower()).suffix not in TAP_SUFFIXES:
-        return False
-    return strict_tap(text) and ignored_output(path)
+    tap_candidate = PurePath(path.lower()).suffix in OUTPUT_EXTS or is_plain_text(path)
+    return tap_candidate and strict_tap(text) and ignored_output(path)
 
 
 def exempt_output(path: str, text: str) -> bool:

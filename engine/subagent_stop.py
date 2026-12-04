@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from lib import payloads, session_state, stop_scan
 from lib.config import payload_hook_config
-from lib.end_turn import stop_outcome
+from lib.end_turn import stop_outcome, unreadable_state_notice
 from lib.hookio import PARSE_FAILURE, STATE_FAILURE, join_notices, read_payload, stop_block, system_message, write_payload
 from lib.reporting import run_with_ledger
 
@@ -16,6 +16,8 @@ def run(payload: dict, config: dict | None = None, *, until: float | None = None
         if payload is PARSE_FAILURE or not payloads.session_id(payload) or not payloads.agent_id(payload):
             return stop_block(STATE_FAILURE + "invalid SubagentStop payload")
         cfg = payload_hook_config(config, payload)
+        if notice := unreadable_state_notice(payload, cfg, "subagent_stop"):
+            return system_message(notice)
 
         def gate(turn_id: str) -> dict:
             outcome = stop_outcome(payload, cfg, hook="subagent_stop", turn_id=turn_id, until=until)

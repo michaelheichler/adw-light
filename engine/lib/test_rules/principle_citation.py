@@ -8,13 +8,15 @@ from pathlib import Path
 from . import Hit, Rule, RuleSet, module_scopes, module_tree
 from .repo_building import named_test_path
 try:
-    from ..declaration_mask import HASH_COMMENTS, _literal_end
+    from ..declaration_mask import HASH_COMMENT_LANGUAGES, _literal_end, suffix_language
     from ..shell_units import SHELL_SUFFIXES, shell_lines
     from ..brace_functions import _skip_quoted
+    from ..test_units import table_language
 except ImportError:
-    from lib.declaration_mask import HASH_COMMENTS, _literal_end
-    from lib.shell_units import SHELL_SUFFIXES, shell_lines
-    from lib.brace_functions import _skip_quoted
+    from declaration_mask import HASH_COMMENT_LANGUAGES, _literal_end, suffix_language
+    from shell_units import SHELL_SUFFIXES, shell_lines
+    from brace_functions import _skip_quoted
+    from test_units import table_language
 
 RULE = "test_principle_citation"
 SKILL = Path(__file__).resolve().parents[3] / "skills" / "unit-testing-principles"
@@ -42,16 +44,22 @@ def _lines(text):
 
 def citation_comment_markers(path: str, language: str = "") -> tuple[str, ...]:
     try:
-        from ..machine_paths import DASH_COMMENT_SUFFIXES
+        from ..machine_paths import DASH_COMMENT_LANGUAGES
     except ImportError:
-        from lib.machine_paths import DASH_COMMENT_SUFFIXES
+        from machine_paths import DASH_COMMENT_LANGUAGES
 
     suffix = Path(path.lower()).suffix
-    if suffix in DASH_COMMENT_SUFFIXES:
+    if suffix_language(suffix) in DASH_COMMENT_LANGUAGES:
         return ("--",)
     if suffix == ".php":
         return ("#", "//")
-    return ("#",) if suffix in HASH_COMMENTS | SHELL_SUFFIXES or language in {"ruby", "shell", "bash"} else ("//",)
+    shell_like = suffix in SHELL_SUFFIXES or language in {"ruby", "shell", "bash"}
+    hashed = shell_like or _has_hash_comments(suffix)
+    return ("#",) if hashed else ("//",)
+
+
+def _has_hash_comments(suffix: str) -> bool:
+    return suffix_language(suffix) in HASH_COMMENT_LANGUAGES
 
 
 def match_comment_citation(markers: tuple[str, ...], line: str) -> re.Match[str] | None:
@@ -65,24 +73,23 @@ def verified_comment(markers, line):
 
 
 FRAMEWORK_HEADS = {
-    '.kt': re.compile(r'\bfun\s+`[^`]+`\s*\('),
-    '.php': re.compile(r'\bfunction\s+test\w*\s*\(|^/\*\*\s*@test\b'),
-    '.go': re.compile(r'^func\s*\([^)]*\)\s*Test(?:[A-Z0-9_]\w*)?\s*\('),
-    '.groovy': re.compile(r'''^def\s+(["']).+?\1\s*\('''),
-    '.exs': re.compile(r'''^property\s*(?:\(|["'])'''),
-    '.scala': re.compile(r'''^(?:property\s*\(|(?:"[^"]*"|it)\s+should\s+"[^"]*"\s+in\b)'''),
+    'Kotlin': re.compile(r'\bfun\s+`[^`]+`\s*\('),
+    'PHP': re.compile(r'\bfunction\s+test\w*\s*\(|^/\*\*\s*@test\b'),
+    'Go': re.compile(r'^func\s*\([^)]*\)\s*Test(?:[A-Z0-9_]\w*)?\s*\('),
+    'Groovy': re.compile(r'''^def\s+(["']).+?\1\s*\('''),
+    'Elixir': re.compile(r'''^property\s*(?:\(|["'])'''),
+    'Scala': re.compile(r'''^(?:property\s*\(|(?:"[^"]*"|it)\s+should\s+"[^"]*"\s+in\b)'''),
 }
-FRAMEWORK_HEADS['.kts'] = FRAMEWORK_HEADS['.kt']
-FRAMEWORK_HEADS['.ex'] = FRAMEWORK_HEADS['.exs']
 
 
 def broken_heads(unit, text):
     try:
         from ..language_units import BATS_TEST_RE, DART_TEST_CALLS, GO_TEST_RE, MARKER_RE, NAMED_TEST_RE, TEST_CALLS
     except ImportError:
-        from lib.language_units import BATS_TEST_RE, DART_TEST_CALLS, GO_TEST_RE, MARKER_RE, NAMED_TEST_RE, TEST_CALLS
+        from language_units import BATS_TEST_RE, DART_TEST_CALLS, GO_TEST_RE, MARKER_RE, NAMED_TEST_RE, TEST_CALLS
 
-    framework = FRAMEWORK_HEADS.get(Path(unit.path.lower()).suffix)
+    language = table_language(FRAMEWORK_HEADS, unit.path)
+    framework = None if language is None else FRAMEWORK_HEADS[language]
     heads = []
     for number, raw in enumerate(_lines(text), 1):
         line = raw.strip()
@@ -148,7 +155,7 @@ def _citation_span_end(text, index, suffix):
     if text[index:index + 3] in {'"""', "'''"}:
         end = text.find(text[index:index + 3], index + 3)
         return len(text) if end < 0 else end + 3
-    if suffix in HASH_COMMENTS and text[index] in {"'", '"'}:
+    if text[index] in {"'", '"'} and _has_hash_comments(suffix):
         return _skip_quoted(text, index)
     return _literal_end(text, index, suffix)
 

@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
 
-from lib import blocker_state, payloads, reporting, path_policy, temp_authorship
+from lib import blocker_state, own_writes, payloads, reporting, path_policy, temp_authorship
 from lib.canonical import (
     _INVALID,
     Canonical,
@@ -30,6 +30,7 @@ UNDECIDABLE_KEY = blocker_state.BATCH_ERROR_KEY
 DEGRADED_RULE = "degraded_cross_file_only"
 MIN_DUPLICATE_NONSPACE = 200
 WRITE_TOOL_NAMES = payloads.WRITE_TOOL_NAMES
+SHELL_TOOL = "bash"
 
 
 StatFingerprint = tuple[int, int, int, int, int]
@@ -98,8 +99,10 @@ def _normalized_path(raw_path: str, cwd: Path) -> str:
         return raw_path
 
 
-def _authored(session_id: str, cfg: dict) -> frozenset[str] | None:
-    return temp_authorship.authored_temp(session_id, cfg.get("state_root")) if session_id else None
+def _authored(session_id: str, agent_id: str, cfg: dict) -> frozenset[str] | None:
+    if not session_id:
+        return None
+    return temp_authorship.authored_temp(session_id, agent_id, cfg.get("state_root"))
 
 
 def _normalized_calls(payload: dict, authored: frozenset[str] | None) -> _NormalizedCalls:
@@ -156,6 +159,27 @@ def _entries_from_calls(
         for call_id, _tool_name, _tool_input, _normalized, raw_paths in calls
         for raw_path in raw_paths
     ]
+
+
+def _redirect_proofs(payload: dict, cwd: Path) -> dict[str, frozenset[own_writes.PathKey]]:
+    proofs: dict[str, frozenset[own_writes.PathKey]] = {}
+    for call in payloads.tool_calls(payload):
+        projected = payloads.record_payload(call)
+        call_id = projected["tool_use_id"]
+        if call_id and projected["tool_name"].lower() == SHELL_TOOL:
+            proofs[call_id] = own_writes.program_outputs(projected["edit_text"], cwd)
+    return proofs
+
+
+def _redirected_paths(
+    entries: list[tuple[str, str, Path]], proofs: dict[str, frozenset[own_writes.PathKey]]
+) -> frozenset[own_writes.PathKey]:
+    proven: set[own_writes.PathKey] = set()
+    mixed: set[own_writes.PathKey] = set()
+    for call_id, _raw_path, path in entries:
+        key = own_writes.path_key(path)
+        (proven if key in proofs.get(call_id, frozenset()) else mixed).add(key)
+    return frozenset(proven - mixed)
 
 
 def _complete_unique_ids(
@@ -295,7 +319,8 @@ def _scan_path(path: Path, cfg: dict) -> list[dict]:
     if text is None:
         return []
     digest = sha256(text.encode("utf-8")).hexdigest()
-    findings = strip_committed(path, scan_all(str(path), text, cfg), cfg, text)
+    found = scan_all(str(path), text, cfg)
+    findings = strip_committed(path, found, cfg, text)
     return [
         Finding.from_dict(finding).with_path(str(path)).with_content_hash(digest).to_dict()
         for finding in findings
@@ -456,7 +481,8 @@ def _batch_gate(payload: dict, cfg: dict, session_id: str) -> Callable[[str], di
     def gate(turn_id: str) -> dict:
         started = time.monotonic()
         cwd = Path(payloads.cwd(payload) or ".")
-        normalized = _normalized_calls(payload, _authored(session_id, cfg))
+        authored = _authored(session_id, blocker_state.scope(payload), cfg)
+        normalized = _normalized_calls(payload, authored)
         entries = _entries_from_calls(normalized.calls, cwd)
         turn = _BatchTurnContext(session_id, turn_id, cfg)
         findings = _findings_for_calls(normalized, entries, turn)
@@ -472,6 +498,11 @@ def _batch_gate(payload: dict, cfg: dict, session_id: str) -> Callable[[str], di
         if session_id:
             scope = blocker_state.BlockerScope(session_id, blocker_state.scope(payload), cfg.get("state_root"))
             _update_blocker_state(scope, _BatchVerdict(entries, kind, reason))
+            written = [path for _call, _raw, path in entries]
+            redirected = _redirected_paths(entries, _redirect_proofs(payload, cwd))
+            own_writes.note_written(
+                session_id, scope.agent_id, written, cfg.get("state_root"), redirected,
+            )
         return _batch_response(kind, reason)
 
     return gate

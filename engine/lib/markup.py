@@ -5,12 +5,19 @@ import tokenize
 from dataclasses import dataclass
 from enum import Enum
 from functools import lru_cache
+from importlib import import_module
 from pathlib import PurePath
 
 
 try:
+    from . import language_index
+    from .brace_functions import JAVASCRIPT_LANGUAGES
+    from .language_policy import Kind, LanguageName
     from .markdown_prose import QUOTED_PROSE_RE, mask_phrase_mentions, mask_quoted, reply_lines, reply_location
 except ImportError:
+    import language_index
+    from brace_functions import JAVASCRIPT_LANGUAGES
+    from language_policy import Kind, LanguageName
     from markdown_prose import QUOTED_PROSE_RE, mask_phrase_mentions, mask_quoted, reply_lines, reply_location
 try:
     from .python_string_mask import (
@@ -131,7 +138,20 @@ class CommentSource:
     mixed: bool
 
 
-MIXED_LANGUAGE_EXTS = frozenset({".html", ".htm", ".xml", ".svg", ".vue", ".svelte"})
+COMPONENT_LANGUAGES = frozenset({LanguageName("Vue"), LanguageName("Svelte")})
+MARKUP_LANGUAGES = frozenset({LanguageName("HTML"), LanguageName("XML"), LanguageName("SVG")})
+TAG_REGION_LANGUAGES = COMPONENT_LANGUAGES | MARKUP_LANGUAGES
+MARKDOWN_LANGUAGES = frozenset({LanguageName("Markdown"), LanguageName("MDX")})
+PLAIN_TEXT_LANGUAGES = frozenset({LanguageName("Text")})
+CONFIG_LANGUAGES = frozenset({
+    LanguageName("JSON"), LanguageName("JSON with Comments"), LanguageName("TOML"), LanguageName("YAML"),
+    LanguageName("INI"), LanguageName("Java Properties"), LanguageName("Dotenv"), LanguageName("EditorConfig"),
+    LanguageName("NPM Config"), LanguageName("Ignore List"), LanguageName("Git Attributes"),
+})
+UNNAMED_LANGUAGE = LanguageName("")
+PYTHON_LANGUAGE = LanguageName("Python")
+JSON_LINES_SUFFIX = ".jsonl"
+UNNAMED_TEXT_KINDS = frozenset({Kind.PROSE, Kind.OBSERVE, Kind.UNKNOWN})
 BLOCK_TAG_RE = re.compile(
     r"(?P<comment><!--.*?(?:-->|\Z))|"
     r"<(?P<tag>script|style|code|pre)\b[^>]*>.*?(?:</(?P=tag)\s*>|\Z)",
@@ -140,10 +160,12 @@ BLOCK_TAG_RE = re.compile(
 TAG_RE = re.compile(r"<[^>]*>", re.DOTALL)
 TEMPLATE_EXPRESSION_RE = re.compile(r"{{.*?}}|{%.*?%}|{#.*?#}", re.DOTALL)
 SCRIPT_STRING_RE = re.compile(r'''(?P<quote>["'`])(?:\\.|(?!\1)[^\\])*\1''', re.DOTALL)
+DOUBLE_QUOTED_RE = re.compile('"[^"\n]*"|“[^”\n]*”|„[^“\n]*“')
+QUOTED_SENTENCE_END_RE = re.compile(r"[.!?]+\Z")
+DOUBLE_QUOTE_MARKS = frozenset('"“”„')
 
 
 LOG_EXTS = frozenset({".log"})
-PLAIN_TEXT_EXTS = frozenset({".txt", ".text", ".out", ""})
 _BLANK_ALL_RE = re.compile(r"[^\n]")
 _MATCH_LINE = r"^[^\s:]+[:-]\d+[:-].*$"
 _LOG_LINE = r"^[ \t]*\[?(?:\d{4}-\d{2}-\d{2}[T ])?\d{2}:\d{2}:\d{2}.*$"
@@ -202,11 +224,34 @@ def _block_kind(match: re.Match) -> RegionKind:
     return RegionKind.IGNORED
 
 
+def tag_region_language(path: str, text: str) -> LanguageName | None:
+    resolution = language_index.resolve(path, text.partition("\n")[0])
+    has_tags = resolution.kind is Kind.MIXED and resolution.language in TAG_REGION_LANGUAGES
+    return resolution.language if has_tags else None
+
+
+def is_markdown(path: str) -> bool:
+    resolution = language_index.resolve(path)
+    unnamed_prose = resolution.language == UNNAMED_LANGUAGE and resolution.kind is Kind.PROSE
+    return resolution.language in MARKDOWN_LANGUAGES or unnamed_prose
+
+
+def is_plain_text(path: str) -> bool:
+    resolution = language_index.resolve(path)
+    unnamed_text = resolution.language == UNNAMED_LANGUAGE and resolution.kind in UNNAMED_TEXT_KINDS
+    return resolution.language in PLAIN_TEXT_LANGUAGES or unnamed_text
+
+
+def is_config(path: str) -> bool:
+    is_json_lines_record = PurePath(path.lower()).suffix == JSON_LINES_SUFFIX
+    return not is_json_lines_record and language_index.resolve(path).language in CONFIG_LANGUAGES
+
+
 def extract_regions(path: str, text: str) -> tuple[Region, ...]:
-    suffix = PurePath(path.lower()).suffix
-    if suffix not in MIXED_LANGUAGE_EXTS:
+    language = tag_region_language(path, text)
+    if language is None:
         return (_region(RegionKind.CODE, TextSpan(text, 0, len(text))),)
-    if suffix in {".vue", ".svelte"} and "<" not in text:
+    if language in COMPONENT_LANGUAGES and "<" not in text:
         return (_region(RegionKind.SCRIPT, TextSpan(text, 0, len(text))),)
     regions: list[Region] = []
     cursor = 0
@@ -242,6 +287,37 @@ def mask_script_strings(text: str, regions: tuple[Region, ...]) -> str:
     return "".join(visible)
 
 
+def _markup_comment_view(source: CommentSource) -> str:
+    grammar_spans = import_module(__package__ + ".grammar_spans" if __package__ else "grammar_spans")
+    found = grammar_spans.comment_spans(language_index.resolve(source.path).language, source.text)
+    if found.reason:
+        return render_regions(source.text, source.regions, {RegionKind.COMMENT, RegionKind.SCRIPT})
+    visible = list(render_regions(source.text, source.regions, {RegionKind.SCRIPT}))
+    line_starts = [0, *(index + 1 for index, character in enumerate(source.text) if character == "\n")]
+    for span in found.comments:
+        start = line_starts[span.start_line] + span.start_column
+        end = line_starts[span.end_line] + span.end_column
+        visible[start:end] = source.text[start:end]
+    return "".join(visible)
+
+
+def _blank_quote_inside(found: re.Match[str]) -> str:
+    quoted = found.group(0)
+    inside = quoted[1:-1]
+    sentence_end = QUOTED_SENTENCE_END_RE.search(inside)
+    kept_end = sentence_end.group(0) if sentence_end else ""
+    return quoted[0] + " " * (len(inside) - len(kept_end)) + kept_end + quoted[-1]
+
+
+def _mask_balanced_quotes(line: str) -> str:
+    unpaired = DOUBLE_QUOTE_MARKS.intersection(DOUBLE_QUOTED_RE.sub("", line))
+    return line if unpaired else DOUBLE_QUOTED_RE.sub(_blank_quote_inside, line)
+
+
+def mask_double_quoted(text: str) -> str:
+    return "\n".join(_mask_balanced_quotes(line) for line in text.split("\n"))
+
+
 def mask_source_strings(text: str) -> str:
     return SCRIPT_STRING_RE.sub(_blank_keep_newlines, text)
 
@@ -258,43 +334,28 @@ def is_json_lines(text: str) -> bool:
 
 def comment_scan_source(source: CommentSource) -> str:
     if source.mixed:
-        visible = render_regions(
-            source.text,
-            source.regions,
-            {RegionKind.COMMENT, RegionKind.SCRIPT},
-        )
-        return mask_script_strings(visible, source.regions)
-    suffix = PurePath(source.path.lower()).suffix
-    if suffix in {".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx"}:
+        return mask_script_strings(_markup_comment_view(source), source.regions)
+    language = language_index.resolve(source.path).language
+    if language in JAVASCRIPT_LANGUAGES:
         return mask_source_strings(source.text)
-    if suffix == ".py":
+    if language == PYTHON_LANGUAGE:
         return mask_python_strings(source.text)
-    if suffix == ".jsonl" and is_json_lines(source.text):
+    if PurePath(source.path.lower()).suffix == JSON_LINES_SUFFIX and is_json_lines(source.text):
         return re.sub(r"[^\r\n]", " ", source.text)
     return source.text
 
 
-MARKDOWN_EXTS = frozenset({".md", ".markdown", ".mdx", ".mdc"})
-PROSE_EXTS = MARKDOWN_EXTS | {".rst", ".txt", ".text", ".html", ".htm", ".xml", ".svg", ".tex", ".adoc", ".asciidoc", ".org", ".typ"}
-CONFIG_EXTS = frozenset({".json", ".jsonc", ".toml", ".yaml", ".yml", ".ini", ".cfg", ".conf", ".env", ".properties"})
-DATA_TEXT_EXTS = frozenset({".json", ".jsonl", ".csv", ".tsv", ".lock", ".map", ".svg", ".xml", ".sql"})
-COMMENTABLE_EXTS = frozenset({
-    ".c", ".cc", ".cpp", ".cxx", ".cs", ".go", ".h", ".hpp", ".java", ".js",
-    ".jsx", ".kt", ".kts", ".mjs", ".php", ".rb", ".rs", ".sh", ".swift", ".ts",
-    ".tsx", ".vue", ".svelte", ".scala", ".ex", ".exs", ".dart", ".hh",
-})
-SCRIPT_EXTS = frozenset({".py", ".pyi", ".bash", ".bats", ".zsh", ".ksh", ".fish", ".pl", ".pm", ".lua", ".ps1", ".css", ".scss"})
 FRONTMATTER_RE = re.compile(r"\A-{3}[ \t]*\n.*?^(?:-{3}|\.{3})[ \t]*$", re.DOTALL | re.MULTILINE)
 
 
-def _mask_frontmatter(suffix: str, text: str) -> str:
-    if suffix not in MARKDOWN_EXTS:
+def _mask_frontmatter(path: str, text: str) -> str:
+    if not is_markdown(path):
         return text
     return FRONTMATTER_RE.sub(_blank_keep_newlines, text, count=1)
 
 
-def _mask_tool_output(suffix: str, text: str) -> str:
-    if suffix in PLAIN_TEXT_EXTS and _json_document(text):
+def _mask_tool_output(path: str, text: str) -> str:
+    if is_plain_text(path) and _json_document(text):
         return _BLANK_ALL_RE.sub(" ", text)
     return text
 
@@ -312,9 +373,9 @@ def _json_document(text: str) -> bool:
 
 def _mask_markup(path: str, text: str) -> str:
     suffix = PurePath(path.lower()).suffix
-    text = _mask_tool_output(suffix, text)
-    text = _mask_frontmatter(suffix, text)
-    if suffix in MARKDOWN_EXTS | PLAIN_TEXT_EXTS:
+    text = _mask_tool_output(path, text)
+    text = _mask_frontmatter(path, text)
+    if is_markdown(path) or is_plain_text(path):
         text = mask_markdown_fences(text)
     if path == "assistant-reply.md":
         quotes = re.compile(r"(?m)^[ \t]*>[^\r\n]*")

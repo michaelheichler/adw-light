@@ -4,13 +4,22 @@ import re
 import shlex
 from typing import NamedTuple
 
-from .shell_syntax import (
-    DYNAMIC_RE,
-    _bare,
-    _basename,
-    _command_word_index,
-    _without_redirects,
-)
+try:
+    from .shell_syntax import (
+        DYNAMIC_RE,
+        _bare,
+        _basename,
+        _command_word_index,
+        _without_redirects,
+    )
+except ImportError:
+    from shell_syntax import (
+        DYNAMIC_RE,
+        _bare,
+        _basename,
+        _command_word_index,
+        _without_redirects,
+    )
 
 FED_VERBS = frozenset({
     "rm", "unlink", "shred", "truncate", "chmod", "chown", "touch", "sponge", "mkfifo",

@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import json
 import re
+from functools import cache
+from pathlib import Path
 from typing import NamedTuple, cast
 
 try:
@@ -23,6 +26,39 @@ except ImportError:
     from markup import mask_quoted
     from prose_structure import _markdown_prose_lines
     from command_words import command_phrase, command_word
+
+
+UN_WORDS_PATH = Path(__file__).with_name("un_words.json")
+
+
+class UnWords(NamedTuple):
+    adjectives: frozenset[str]
+    verb_forms: frozenset[str]
+
+
+def _word_set(value: object) -> frozenset[str] | None:
+    if not isinstance(value, list) or not all(isinstance(word, str) for word in value):
+        return None
+    return frozenset(value)
+
+
+def load_un_words(path: Path) -> UnWords | None:
+    try:
+        dataset = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError, RecursionError):
+        return None
+    if not isinstance(dataset, dict):
+        return None
+    adjectives = _word_set(dataset.get("adjectives"))
+    verb_forms = _word_set(dataset.get("verb_forms"))
+    if adjectives is None or verb_forms is None:
+        return None
+    return UnWords(adjectives, verb_forms)
+
+
+@cache
+def un_words() -> UnWords | None:
+    return load_un_words(UN_WORDS_PATH)
 
 
 class StructureRule(NamedTuple):
@@ -109,7 +145,7 @@ _NOT_PARTICIPLES = (
 )
 _PARTICIPLE = (
     r"(?:(?!(?:" + "|".join(_NOT_PARTICIPLES) + r")\b)[a-z]+(?:ed|en)"
-    r"|(?:re|over|under|mis|out)?(?:" + "|".join(_IRREGULAR_PARTICIPLES) + r"))"
+    r"|(?:re|over|under|mis|out|un)?(?:" + "|".join(_IRREGULAR_PARTICIPLES) + r"))"
 )
 _PARTICIPLE_WORD_RE = re.compile(_PARTICIPLE, re.IGNORECASE)
 _BASE_FORM_PARTICIPLE_RE = re.compile(
@@ -179,6 +215,16 @@ def _command_name_use(text: str, found: re.Match[str]) -> bool:
     return flagged or _command_list(text, found, word)
 
 
+def _is_un_adjective(found: re.Match[str]) -> bool:
+    words = un_words()
+    word = found.group().split()[-1].lower()
+    return words is not None and word in words.adjectives and word not in words.verb_forms
+
+
+def _is_passive_exception(text: str, found: re.Match[str]) -> bool:
+    return _is_un_adjective(found) or _command_name_use(text, found)
+
+
 STRUCTURE_CANDIDATES = (
     StructureRule(
         "binary_contrast",
@@ -212,7 +258,7 @@ STRUCTURE_CANDIDATES = (
         _PASSIVE_VOICE_RE,
         "Passive voice hides the actor",
         "Name the actor and use an active verb.",
-        _command_name_use,
+        _is_passive_exception,
     ),
     StructureRule(
         "rhetorical_setup",

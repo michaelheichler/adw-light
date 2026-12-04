@@ -10,8 +10,12 @@ from pathlib import Path
 from typing import cast
 
 from failure import normalize_payload, record_success
-from lib import blocker_state, captured_output, imported_baseline, journal, payloads, scan_input, temp_authorship, wording_debt
+from lib import (
+    blocker_state, captured_output, git_facts, imported_baseline, journal, own_writes, payloads,
+    scan_input, temp_authorship, wording_debt,
+)
 from lib.mcp_health import config_roots
+from lib.not_checked import not_checked_row
 from lib.config import contract_strings, effective_config
 from lib.findings import Finding, VerdictKind
 from lib.hookio import (
@@ -19,6 +23,7 @@ from lib.hookio import (
 )
 from lib.payloads import RecordPayload, exact_string_dict, record_payload
 from lib.baseline import split_committed, split_fallback
+from lib.binary_content import is_marked_binary
 from lib.import_advice import imported_advice
 from lib.reporting import (
     append_row,
@@ -29,11 +34,13 @@ from lib.reporting import (
     verdict_message,
 )
 from lib.scanner import scan_all
+from lib.shell_parse import expansion_memo
 from lib.temp_scope import outside_project_temp
 
 UNDECIDABLE_KEY = blocker_state.RECORD_ERROR_KEY
 SHELL_TOOL = "bash"
 MAX_IMPORTED_SCANS = 200
+UNEXPANDED_TARGET = "unexpanded_target"
 
 
 @dataclass(frozen=True, slots=True)
@@ -49,6 +56,7 @@ class _EditJournal:
     root: str | Path | None
     state_root: str | Path | None
     config: dict = field(default_factory=dict)
+    agent_id: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -62,6 +70,8 @@ class _RecordGateContext:
     config: dict
     blocker_scope: blocker_state.BlockerScope
     shell: bool = False
+    unexpanded: tuple[str, ...] = ()
+    program_outputs: frozenset[own_writes.PathKey] = frozenset()
 
 
 def edited_paths(payload: object) -> list[str]:
@@ -107,7 +117,9 @@ def _journal_edits(edits: _EditJournal, turn_id: str = "") -> None:
             continue
         if not outside_project_temp(path, cwd):
             _journal_candidate(edits, path, turn_id)
-    if temp_authorship.note_authored_temp(session_id, edits.paths, cwd, edits.state_root):
+    if temp_authorship.note_authored_temp(
+        session_id, edits.agent_id, edits.paths, cwd, edits.state_root,
+    ):
         append_row({**template, "event": "scratch_provenance_full", "outcome": "observe"}, edits.root)
 
 
@@ -168,11 +180,12 @@ def _scan_descriptor(descriptor: int, path: Path, cfg: dict) -> tuple[list[dict]
         max(0, scan_input.int_setting(cfg, "max_scan_bytes", "ADW_MAX_SCAN_BYTES", _MAX_OPEN_SCAN_BYTES)),
     )
     raw = os.read(descriptor, max(scan_input.CONTENT_SAMPLE_BYTES, limit + 1))
-    if raw.startswith(b"PK\x03\x04"):
+    attributes = git_facts.current().attributes_of(path)
+    if raw.startswith(scan_input.ARCHIVE_MAGIC) and not is_marked_binary(attributes):
         with os.fdopen(os.dup(descriptor), "rb") as handle:
             text = scan_input.office_text.extract(handle, limit)
         return ([], []) if text is None else split_committed(path, scan_all(str(path), text, cfg), cfg, text)
-    if scan_input.is_binary_content(path, raw):
+    if scan_input.is_binary_content(path, raw, attributes):
         return [], []
     if len(raw) > limit or b"\0" in raw[:scan_input.CONTENT_SAMPLE_BYTES]:
         return split_fallback(path, _held_fallback(descriptor, path), cfg)
@@ -210,26 +223,38 @@ def scanned_rewrite(path: Path, cfg: dict) -> list[dict]:
     return scanned[0] if scanned is not None else []
 
 
-def _scan_paths(paths: list[str], cwd: Path, cfg: dict, *, allow_absent: bool = False) -> tuple[list[dict], list[dict]]:
+def _unreadable(path: Path) -> tuple[Path, list[dict], list[dict]]:
+    return path, scan_input.fallback_findings_from_count(path, 0, capped=False), []
+
+
+def _scanned_path(
+    raw_path: str, cwd: Path, cfg: dict, *, allow_absent: bool,
+) -> tuple[Path, list[dict], list[dict]] | None:
+    if outside_project_temp(raw_path, cwd):
+        return None
+    approved = _approved_path(raw_path, cwd)
+    if approved is None and (scan_input.sink_device(raw_path) or (allow_absent and scan_input.nothing_landed(raw_path, cwd))):
+        return None
+    if approved is None:
+        return _unreadable(Path(raw_path))
+    path, identity = approved
+    scanned = _scan_open_file(path, identity, cfg)
+    return _unreadable(path) if scanned is None else (path, *scanned)
+
+
+def _scan_paths(
+    paths: list[str], cwd: Path, cfg: dict, *, agent_wrote: bool, allow_absent: bool = False,
+) -> tuple[list[dict], list[dict]]:
     owned_rows: list[dict] = []
     inherited_rows: list[dict] = []
     for raw_path in paths:
-        if outside_project_temp(raw_path, cwd):
-            continue
-        approved = _approved_path(raw_path, cwd)
-        if approved is None and (scan_input.sink_device(raw_path) or (allow_absent and scan_input.nothing_landed(raw_path, cwd))):
-            continue
-        if approved is None:
-            owned_rows.extend(_stamped(scan_input.fallback_findings_from_count(Path(raw_path), 0, capped=False), Path(raw_path)))
-            continue
-        path, identity = approved
-        scanned = _scan_open_file(path, identity, cfg)
+        scanned = _scanned_path(raw_path, cwd, cfg, allow_absent=allow_absent)
         if scanned is None:
-            owned_rows.extend(_stamped(scan_input.fallback_findings_from_count(path, 0, capped=False), path))
             continue
-        owned, inherited = scanned
-        owned_rows.extend(_stamped(owned, path))
-        inherited_rows.extend(_stamped(inherited, path))
+        path, owned, inherited = scanned
+        target = payloads.resolved_path(raw_path, cwd)
+        for rows, kept in ((owned, owned_rows), (inherited, inherited_rows)):
+            kept.extend(_stamped(scan_input.reportable_rows(rows, target, agent_wrote=agent_wrote), path))
     return owned_rows, inherited_rows
 
 
@@ -289,7 +314,9 @@ def _imported_notice(context: _RecordGateContext, report_cfg: dict) -> str:
     fresh = context.imported_paths
     if session_id:
         fresh = imported_baseline.snapshot_many(session_id, context.imported_paths, context.journal.state_root)
-    owned, inherited = _scan_paths(fresh[:MAX_IMPORTED_SCANS], context.cwd, context.config)
+    owned, inherited = _scan_paths(
+        fresh[:MAX_IMPORTED_SCANS], context.cwd, context.config, agent_wrote=False,
+    )
     return imported_advice(owned + inherited + notes, report_cfg)
 
 
@@ -304,13 +331,40 @@ def _ledger_decisions(context: _RecordGateContext, owned: list[dict], turn_id: s
     )
 
 
+def _written_facts(context: _RecordGateContext) -> git_facts.GitFacts:
+    paths = [payloads.resolved_path(raw, context.cwd) for raw in (*context.scan_paths, *context.imported_paths)]
+    facts = git_facts.query(paths, git_facts.LENGTH_ATTRIBUTES)
+    session_id = context.journal.payload["session_id"]
+    for root, reason in facts.unchecked():
+        row = not_checked_row(session_id=session_id, hook="record", path=root, reason=reason)
+        append_row(row, context.journal.root)
+    return facts
+
+
+def _note_unexpanded(context: _RecordGateContext) -> None:
+    session_id = context.journal.payload["session_id"]
+    for target in context.unexpanded:
+        row = not_checked_row(
+            session_id=session_id, hook="record", path=target, reason=UNEXPANDED_TARGET,
+        )
+        append_row(row, context.journal.root)
+
+
 def _gate_for(context: _RecordGateContext) -> Callable[[str], dict]:
+    def gathered_gate(turn_id: str) -> dict:
+        with git_facts.gathered(_written_facts(context)):
+            return gate(turn_id)
+
     def gate(turn_id: str) -> dict:
         started = time.monotonic()
         projected = context.journal.payload
+        _note_unexpanded(context)
         if projected["session_id"]:
             _journal_edits(context.journal, turn_id)
-        owned, inherited = _scan_paths(context.scan_paths, context.cwd, context.config, allow_absent=context.shell)
+        owned, inherited = _scan_paths(
+            context.scan_paths, context.cwd, context.config,
+            agent_wrote=True, allow_absent=context.shell,
+        )
         decisions = _ledger_decisions(context, owned, turn_id, started)
         report_cfg = {**context.config, "session_id": projected["session_id"], "turn_id": turn_id}
         kind, reason = verdict_message(decisions, report_cfg)
@@ -322,13 +376,17 @@ def _gate_for(context: _RecordGateContext) -> Callable[[str], dict]:
             _clear_blocker_state(context.blocker_scope, context.tracked_paths, verdict, decisions)
             project = [path for path in context.tracked_paths if not outside_project_temp(path, context.cwd)]
             imported_baseline.note_written(projected["session_id"], project, context.journal.state_root)
+            own_writes.note_written(
+                projected["session_id"], context.blocker_scope.agent_id,
+                context.tracked_paths, context.journal.state_root, context.program_outputs,
+            )
             wording_debt.note_written(
                 projected["session_id"], context.tracked_paths, context.journal.state_root,
                 cwd=str(context.cwd), contracts=contract_strings(context.config),
             )
         return response
 
-    return gate
+    return gathered_gate
 
 
 def _run_record(payload: dict, config: dict | None) -> dict:
@@ -376,28 +434,38 @@ def _gate_context_for(
     if not projected["cwd"]:
         raise ValueError("PostToolUse payload requires a trusted cwd")
     cwd = Path(projected["cwd"])
-    authored = temp_authorship.authored_temp(projected["session_id"], state_root)
+    agent_id = payloads.agent_id(payload)
+    authored = temp_authorship.authored_temp(projected["session_id"], agent_id, state_root)
     written, imported = payloads.split_edited_paths(payload, authored)
     paths = list(written)
     removed = _missing_removed_paths(payload, cwd)
+    shell = projected["tool_name"].lower() == SHELL_TOOL
     return _RecordGateContext(
-        journal=_EditJournal(projected, paths, ledger_root, state_root, cfg),
+        journal=_EditJournal(projected, paths, ledger_root, state_root, cfg, agent_id),
         tracked_paths=[str(payloads.resolved_path(raw, cwd)) for raw in paths],
         scan_paths=[raw for raw in paths if raw not in removed],
         imported_paths=list(imported),
-        output_paths=captured_output.output_destinations(projected["edit_text"], cwd) - authored if projected["tool_name"].lower() == SHELL_TOOL else set(),
+        output_paths=(
+            captured_output.output_destinations(projected["edit_text"], cwd) - authored
+            if shell else set()
+        ),
         cwd=cwd,
         config=cfg,
         blocker_scope=blocker_state.BlockerScope(
-            projected["session_id"], payloads.agent_id(payload), state_root
+            projected["session_id"], agent_id, state_root
         ),
-        shell=projected["tool_name"].lower() == SHELL_TOOL,
+        shell=shell,
+        unexpanded=payloads.unexpanded_targets(payload),
+        program_outputs=(
+            own_writes.program_outputs(projected["edit_text"], cwd) if shell else frozenset()
+        ),
     )
 
 
 def run(payload: dict, config: dict | None = None) -> dict:
     try:
-        return _run_record(payload, config)
+        with expansion_memo():
+            return _run_record(payload, config)
     except Exception as exc:
         reason = config_failure("edit", exc, payloads.cwd(payload) or None)
         blocker_state.hold_undecidable(payload, config, UNDECIDABLE_KEY, reason)

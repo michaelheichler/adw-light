@@ -3,86 +3,60 @@ from __future__ import annotations
 import os
 from typing import NamedTuple
 
-from lib.archive_commands import stdin_source
-from lib.archive_targets import (
-    UNZIP_READ_FLAGS,
-    UNZIP_READ_LETTERS,
-    TAR_EXTRACT_FLAGS,
-    TAR_VERBS,
-    ARCHIVE_VERBS,
-    PAX_VERB,
-    TAR_STDOUT_FLAG,
-    TAR_COMMAND_FLAG,
-    _archive_targets,
-    _pax_reads,
-    _unzip_reads,
-    _tar_to_stdout,
-    _tar_extracts,
-    _patch_targets,
-)
-from lib.copy_targets import (
-    DESTINATION_LAST_ARG_VERBS,
-    DESTINATION_ALL_ARGS_VERBS,
-    ARGUMENT_VERBS,
-    TARGET_DIR_VERBS,
-    TARGET_DIR_FLAGS,
-    TARGET_DIR_PREFIX,
-    DD_OUTPUT_PREFIX,
-    COPY_VERBS,
-    Slot,
-    _destination_slots,
-    _target_slot,
-    _target_directory,
-    _drop_target_dir,
-    _copy_gate,
-    _copy_targets,
-)
-from lib.flag_outputs import FLAG_WRITERS, flag_targets
-from lib.gated_targets import GitLookup, GatedTargets, NO_TARGETS, UNRESOLVED, _read_targets
-from lib.git_targets import (
-    GIT_PATH_COMMANDS,
-    GIT_CHANGING_COMMANDS,
-    GIT_VALUE_FLAGS,
-    GIT_BASE_FLAGS,
-    WORK_TREE_PREFIX,
-    GLOB_CHARS,
-    PATHSPEC_FILE_FLAG,
-    GIT_MERGE_FILE,
-    MERGE_PRINT_FLAGS,
-    MERGE_VALUE_FLAGS,
-    GIT_DRY_APPLY_FLAGS,
-    RESTORE_STAGED,
-    RESTORE_WORKTREE,
-    RESTORE_PLAIN_FLAGS,
-    _GitSource,
-    _GitCall,
-    _merged_file,
-    _merge_operands,
-    _git_changes_paths,
-    _git_base,
-    _base_value,
-    _git_targets,
-    _git_command_targets,
-    _based,
-    _directory_flags_only,
-    _pathspec_targets,
-    _unstages_only,
-    _source_tree,
-    _option_value,
-    _is_directory_pathspec,
-)
-from lib.inplace_targets import sed_reads_only, sed_script_known
-from lib.shell_expansion import Expansions, _link_pairs
-from lib.shell_parse import (
-    _bare,
-    _basename,
-    _command_word_index,
-    _expand_home,
-    _is_file_target,
-    _target_words,
-)
-from lib.shell_syntax import _without_redirects
-from lib.xargs_feed import CALLBACK_READERS, READER_HAZARDS
+try:
+    from .archive_commands import stdin_source
+    from .archive_targets import (
+        UNZIP_READ_FLAGS, UNZIP_READ_LETTERS, TAR_EXTRACT_FLAGS, TAR_VERBS, ARCHIVE_VERBS, PAX_VERB,
+        TAR_STDOUT_FLAG, TAR_COMMAND_FLAG, _archive_targets, _pax_reads, _unzip_reads, _tar_to_stdout,
+        _tar_extracts, _patch_targets,
+    )
+    from .copy_targets import (
+        DESTINATION_LAST_ARG_VERBS, DESTINATION_ALL_ARGS_VERBS, ARGUMENT_VERBS, TARGET_DIR_VERBS,
+        TARGET_DIR_FLAGS, TARGET_DIR_PREFIX, DD_OUTPUT_PREFIX, COPY_VERBS, Slot, _destination_slots,
+        _target_slot, _target_directory, _drop_target_dir, _copy_gate, _copy_targets,
+    )
+    from .flag_outputs import FLAG_WRITERS, flag_targets
+    from .gated_targets import GitLookup, GatedTargets, NO_TARGETS, UNRESOLVED, _read_targets
+    from .git_targets import (
+        GIT_PATH_COMMANDS, GIT_CHANGING_COMMANDS, GIT_VALUE_FLAGS, GIT_BASE_FLAGS, WORK_TREE_PREFIX,
+        GLOB_CHARS, PATHSPEC_FILE_FLAG, GIT_MERGE_FILE, MERGE_PRINT_FLAGS, MERGE_VALUE_FLAGS,
+        GIT_DRY_APPLY_FLAGS, RESTORE_STAGED, RESTORE_WORKTREE, RESTORE_PLAIN_FLAGS, _GitSource, _GitCall,
+        _merged_file, _merge_operands, _git_changes_paths, _git_base, _base_value, _git_targets,
+        _git_command_targets, _based, _directory_flags_only, _pathspec_targets, _unstages_only,
+        _source_tree, _option_value, _is_directory_pathspec,
+    )
+    from .inplace_targets import sed_reads_only, sed_script_known
+    from .shell_expansion import Expansions, _link_pairs
+    from .shell_parse import _bare, _basename, _command_word_index, _expand_home, _is_file_target, _target_words
+    from .shell_syntax import _without_redirects
+    from .xargs_feed import CALLBACK_READERS, READER_HAZARDS
+except ImportError:
+    from archive_commands import stdin_source
+    from archive_targets import (
+        UNZIP_READ_FLAGS, UNZIP_READ_LETTERS, TAR_EXTRACT_FLAGS, TAR_VERBS, ARCHIVE_VERBS, PAX_VERB,
+        TAR_STDOUT_FLAG, TAR_COMMAND_FLAG, _archive_targets, _pax_reads, _unzip_reads, _tar_to_stdout,
+        _tar_extracts, _patch_targets,
+    )
+    from copy_targets import (
+        DESTINATION_LAST_ARG_VERBS, DESTINATION_ALL_ARGS_VERBS, ARGUMENT_VERBS, TARGET_DIR_VERBS,
+        TARGET_DIR_FLAGS, TARGET_DIR_PREFIX, DD_OUTPUT_PREFIX, COPY_VERBS, Slot, _destination_slots,
+        _target_slot, _target_directory, _drop_target_dir, _copy_gate, _copy_targets,
+    )
+    from flag_outputs import FLAG_WRITERS, flag_targets
+    from gated_targets import GitLookup, GatedTargets, NO_TARGETS, UNRESOLVED, _read_targets
+    from git_targets import (
+        GIT_PATH_COMMANDS, GIT_CHANGING_COMMANDS, GIT_VALUE_FLAGS, GIT_BASE_FLAGS, WORK_TREE_PREFIX,
+        GLOB_CHARS, PATHSPEC_FILE_FLAG, GIT_MERGE_FILE, MERGE_PRINT_FLAGS, MERGE_VALUE_FLAGS,
+        GIT_DRY_APPLY_FLAGS, RESTORE_STAGED, RESTORE_WORKTREE, RESTORE_PLAIN_FLAGS, _GitSource, _GitCall,
+        _merged_file, _merge_operands, _git_changes_paths, _git_base, _base_value, _git_targets,
+        _git_command_targets, _based, _directory_flags_only, _pathspec_targets, _unstages_only,
+        _source_tree, _option_value, _is_directory_pathspec,
+    )
+    from inplace_targets import sed_reads_only, sed_script_known
+    from shell_expansion import Expansions, _link_pairs
+    from shell_parse import _bare, _basename, _command_word_index, _expand_home, _is_file_target, _target_words
+    from shell_syntax import _without_redirects
+    from xargs_feed import CALLBACK_READERS, READER_HAZARDS
 
 XARGS_VALUE_FLAGS = frozenset({"-I", "-L", "-n", "-P", "-d", "-E", "-s", "-a"})
 FIND_CALLBACKS = frozenset({"-exec", "-execdir", "-ok", "-okdir"})

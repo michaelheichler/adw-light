@@ -31,7 +31,7 @@ SCANNER_ALWAYS_BLOCKING_RULES = frozenset({
     "unscannable_file",
 })
 REPORT_ONLY_RULES = frozenset({"wording_debt_lock", "wording_test_gap", "hard_coded_system_path"})
-FIXED_OBSERVE_RULES = frozenset({"file_length_warning", "file_length_critical"}) | REPORT_ONLY_RULES
+FIXED_OBSERVE_RULES = frozenset({"file_length_warning", "file_length_critical", "commit_unread", "write_unproven", "comments_unchecked"}) | REPORT_ONLY_RULES
 STRICT_HARD_BLOCK_RULES = frozenset({
     "wording_assertion", "wording_exception_match", "wording_log_assertion", "wording_ui_locator",
     "added_comment",
@@ -67,6 +67,9 @@ RETIRED_SETTINGS = frozenset({"sentence_word_cap"})
 
 MAX_LISTED_ROWS = 5
 CONTRACT_STRINGS_KEY = "contract_strings"
+OWNER_KEYS = (
+    "language_overrides", "fixture_paths", "scratch_roots", "human_authors", "prose_languages",
+)
 
 DEFAULTS = {
     "prose": True,
@@ -145,6 +148,9 @@ DEFAULTS = {
         "wording_test_gap": "observe",
         "hard_coded_path": "enforce",
         "hard_coded_system_path": "observe",
+        "commit_unread": "observe",
+        "write_unproven": "observe",
+        "comments_unchecked": "observe",
         "dash_cluster": "off",
         "quote_marks": "off",
         "genitive_apostrophe": "off",
@@ -155,6 +161,10 @@ DEFAULTS = {
     "kill_switches": {},
     "data_boundary": {"enabled": False},
     "tests": "deny",
+    "language_overrides": {},
+    "fixture_paths": [],
+    "scratch_roots": [],
+    "human_authors": [],
     "prose_languages": list(prose_language.LANGUAGES),
 }
 TESTS_POLICIES = ("allow", "deny")
@@ -182,6 +192,8 @@ RULE_CALIBRATIONS: dict[str, RuleCalibration] = {
 CONFIG_NAME = ".agent-discipline.json"
 MAX_PROJECT_CONFIG_BYTES = 256 * 1024
 MAX_PROJECT_CONFIG_DEPTH = 32
+INVALID_CONFIG_RULE = "invalid_project_config"
+INVALID_VALUE_RULE = "invalid_config_value"
 
 
 @dataclass(frozen=True, slots=True)
@@ -198,10 +210,18 @@ class ProjectConfig:
     settings: dict[str, object]
     digest: str | None
     exists: bool
+    dropped: tuple[tuple[str, str], ...] = ()
 
 
 class ConfigLoadError(ValueError):
     pass
+
+
+class ConfigNote(NamedTuple):
+    rule: str
+    path: str
+    key: str
+    detail: str
 
 
 def _reject_json_constant(value: str) -> object:
@@ -282,17 +302,20 @@ def _validate_tests_policy(fields: dict[str, object]) -> None:
         raise ConfigLoadError("tests must be allow or deny")
 
 
-def _validate_structured_policy(settings: dict[str, object]) -> None:
+def _try_drop_bad_owner_keys(settings: dict[str, object]) -> tuple[tuple[str, str], ...]:
     try:
-        from .configure_policy import MAPPING_MERGE_KEYS, known_values
+        from .configure_policy import MAPPING_MERGE_KEYS, try_loaded_values
     except ImportError:
-        from configure_policy import MAPPING_MERGE_KEYS, known_values
-    keys = MAPPING_MERGE_KEYS | {"exempt_paths", CONTRACT_STRINGS_KEY}
+        from configure_policy import MAPPING_MERGE_KEYS, try_loaded_values
+    keys = MAPPING_MERGE_KEYS | {"exempt_paths", CONTRACT_STRINGS_KEY, *OWNER_KEYS}
     structured = {key: value for key, value in settings.items() if key in keys}
     try:
-        known_values(structured)
+        dropped = try_loaded_values(structured).dropped
     except ValueError as exc:
         raise ConfigLoadError(str(exc)) from exc
+    for key in dropped:
+        settings.pop(key)
+    return tuple(dropped.items())
 
 
 def _parse_project_config(path: Path, raw: bytes) -> ProjectConfig:
@@ -312,8 +335,8 @@ def _parse_project_config(path: Path, raw: bytes) -> ProjectConfig:
     _validate_legacy_family_values(fields)
     _validate_tests_policy(fields)
     settings = flatten_settings(fields)
-    _validate_structured_policy(settings)
-    return ProjectConfig(path, fields, settings, hashlib.sha256(raw).hexdigest(), True)
+    dropped = _try_drop_bad_owner_keys(settings)
+    return ProjectConfig(path, fields, settings, hashlib.sha256(raw).hexdigest(), True, dropped)
 
 
 def load_project_config(path: str | os.PathLike[str]) -> ProjectConfig:
@@ -356,6 +379,17 @@ def _project_settings(cwd: str | os.PathLike[str]) -> dict:
         return {}
 
 
+def project_config_notes(cwd: str | os.PathLike[str]) -> tuple[ConfigNote, ...]:
+    path = _find_project_config(Path(cwd))
+    try:
+        project = load_project_config(path)
+    except (OSError, ValueError, TypeError) as exc:
+        return (ConfigNote(INVALID_CONFIG_RULE, str(path), "", str(exc)),)
+    return tuple(
+        ConfigNote(INVALID_VALUE_RULE, str(path), key, detail) for key, detail in project.dropped
+    )
+
+
 NESTED_SETTING_MAPS = frozenset({"rule_gates", "gates", "kill_switches", "exempt_families", "data_boundary"})
 CALLER_OWNED_MAPS = frozenset({"data_boundary"})
 
@@ -393,38 +427,7 @@ def effective_hook_config(config: object, cwd: str | os.PathLike[str] | None) ->
 def payload_hook_config(config: object, payload: object) -> dict:
     merged = effective_hook_config(config, payload_cwd(payload) or None)
     merged["session_id"] = payload_session_id(payload)
-    if merged["session_id"] and payload_cwd(payload):
-        _note_linked_config(Path(payload_cwd(payload)), merged)
     return merged
-
-
-LINKED_CONFIG_RULE = "linked_config_ignored"
-LINKED_CONFIG_KEY = "linked_configs"
-
-
-def _note_linked_config(cwd: Path, merged: dict) -> None:
-    try:
-        skipped = _locate_project_config(cwd)[1]
-        if skipped is None:
-            return
-        reporting, session_state = _ledger_modules()
-        fresh: list[str] = []
-
-        def remember(state: dict) -> dict:
-            noted = state.get(LINKED_CONFIG_KEY, [])
-            if str(skipped) in noted:
-                return state
-            fresh.append(str(skipped))
-            return {**state, LINKED_CONFIG_KEY: [*noted, str(skipped)][-32:]}
-
-        session_state.update_state(merged["session_id"], remember, merged.get("state_root"))
-        for path in fresh:
-            reporting.append_row({
-                "ts": reporting.now_iso(), "session_id": merged["session_id"], "hook": "config", "event": "load",
-                "family": "self_protection", "rule": LINKED_CONFIG_RULE, "path": path, "outcome": "release",
-            }, merged.get("ledger_root"))
-    except (OSError, ValueError, TypeError):
-        return
 
 
 def _project_markers() -> frozenset[str]:
@@ -481,6 +484,10 @@ def _find_project_config(cwd: Path) -> Path:
 
 def project_config_path(cwd: str | os.PathLike[str]) -> Path:
     return _find_project_config(Path(cwd))
+
+
+def skipped_linked_config(cwd: str | os.PathLike[str]) -> Path | None:
+    return _locate_project_config(Path(cwd))[1]
 
 
 def gate_map(cfg: dict, key: str) -> dict:

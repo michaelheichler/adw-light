@@ -3,7 +3,14 @@ from __future__ import annotations
 import bisect
 import re
 
-BRACE_LANGUAGE_EXTS = frozenset({".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"})
+try:
+    from . import language_index
+    from .language_policy import LanguageName
+except ImportError:
+    import language_index
+    from language_policy import LanguageName
+
+JAVASCRIPT_LANGUAGES = frozenset(map(LanguageName, ("JavaScript", "TypeScript", "TSX")))
 _QUOTES = "'\"`"
 _CONTROL_WORDS = frozenset({"if", "for", "while", "switch", "catch", "with", "return", "else", "do", "try", "finally"})
 _FUNCTION_HEADER_RE = re.compile(r"\bfunction\b[\s*]*(?P<name>[\w$]*)\s*(?:<[^>]*>)?\s*\([^)]*\)[^=]*$")
@@ -13,6 +20,10 @@ _METHOD_HEADER_RE = re.compile(
     r"^(?:(?:async|static|get|set|public|private|protected|override|readonly)\s+)*\*?\s*"
     r"(?P<name>[\w$]+)\s*(?:<[^>]*>)?\s*\([^)]*\)\s*(?::[^{]+)?$"
 )
+
+
+def is_javascript_language(path: str) -> bool:
+    return language_index.resolve(path).language in JAVASCRIPT_LANGUAGES
 
 
 def _skip_quoted(text: str, index: int) -> int:

@@ -5,14 +5,24 @@ import shlex
 from pathlib import PurePosixPath
 from typing import NamedTuple
 
-from .shell_operators import (
-    LEADING_REDIRECT_RE, PIPE_OPERATORS, SEPARATORS,
-    _merge_adjacent_fragments, _split_punctuation_runs,
-)
-from .shell_text import (
-    REPLACED, ShellToken, _arithmetic_reach, _substitution_body, _substitution_parts, shell_tokens, shell_words,
-)
-from .shell_unfold import unfolded
+try:
+    from .shell_operators import (
+        LEADING_REDIRECT_RE, PIPE_OPERATORS, SEPARATORS,
+        _merge_adjacent_fragments, _split_punctuation_runs,
+    )
+    from .shell_text import (
+        REPLACED, ShellToken, _arithmetic_reach, _substitution_body, _substitution_parts, shell_tokens, shell_words,
+    )
+    from .shell_unfold import unfolded
+except ImportError:
+    from shell_operators import (
+        LEADING_REDIRECT_RE, PIPE_OPERATORS, SEPARATORS,
+        _merge_adjacent_fragments, _split_punctuation_runs,
+    )
+    from shell_text import (
+        REPLACED, ShellToken, _arithmetic_reach, _substitution_body, _substitution_parts, shell_tokens, shell_words,
+    )
+    from shell_unfold import unfolded
 
 DYNAMIC_RE = re.compile(r"[$`]")
 INTERPRETERS = frozenset({
@@ -46,6 +56,7 @@ INTERPRETER_CODE_FLAGS: dict[str, frozenset[str]] = {
 SHELL_C_INTERPRETERS = frozenset({"sh", "bash", "zsh", "dash", "ksh"})
 VERSIONED_PYTHON_RE = re.compile(r"^(python[23])\.\d+$")
 PYTHON_VALUE_OPTION_RE = re.compile(r"^-[bBdEhIiOPqRsSuvVx]*([cmWX])")
+PYTHON_SETTING_LETTERS = frozenset({"W", "X"})
 QUOTED_SPAN_RE = re.compile(r"'[^']*'|\"[^\"]*\"")
 PROCESS_SUBSTITUTION_RE = re.compile(r"[<>]\(")
 
@@ -54,6 +65,17 @@ class InterpreterInvocation(NamedTuple):
     interpreter: str
     flag: str
     payload: str | None
+
+
+class PythonOption(NamedTuple):
+    letter: str
+    attached: str
+
+
+class PythonProgram(NamedTuple):
+    kind: str
+    target: str | None
+    arguments: tuple[str, ...]
 
 
 def _command_word_index(segment: list[str]) -> int:
@@ -234,16 +256,54 @@ def _python_flag_payload_token(args: list[str]) -> tuple[str, str | None] | None
         if value_pending:
             value_pending = False
             continue
-        option = PYTHON_VALUE_OPTION_RE.match(token)
+        option = _python_option(token)
         if option is None:
             continue
-        if option[1] == "m":
+        if option.letter == "m":
             return None
-        if option[1] in {"W", "X"}:
-            value_pending = option.end() == len(token)
+        if option.letter in PYTHON_SETTING_LETTERS:
+            value_pending = not option.attached
             continue
-        return "-c", token[option.end():] or (args[index] if index < len(args) else None)
+        return "-c", option.attached or (args[index] if index < len(args) else None)
     return None
+
+
+def _python_option(token: str) -> PythonOption | None:
+    option = PYTHON_VALUE_OPTION_RE.match(token)
+    return None if option is None else PythonOption(option[1], token[option.end():])
+
+
+def _python_program(segment: list[str]) -> PythonProgram | None:
+    index = _payload_command_index(segment)
+    if index >= len(segment) or not _basename(segment[index]).startswith("python"):
+        return None
+    args = _without_redirects(segment[index + 1:])
+    value_pending = False
+    for position, token in enumerate(args):
+        word = _bare(token)
+        if value_pending:
+            value_pending = False
+            continue
+        option = _python_option(word)
+        if option is None and word.startswith("-") and word != "-":
+            continue
+        if option is None:
+            return PythonProgram("script", word, tuple(_words(args[position + 1:])))
+        if option.letter in PYTHON_SETTING_LETTERS:
+            value_pending = not option.attached
+            continue
+        return _option_program(option, args[position + 1:])
+    return None
+
+
+def _option_program(option: PythonOption, rest: list[str]) -> PythonProgram:
+    kind = "module" if option.letter == "m" else "code"
+    target_token, arguments = option.attached or None, rest
+    if not option.attached:
+        target_token, arguments = (rest[0] if rest else None), rest[1:]
+    decode = _bare if kind == "module" else _decoded_payload
+    target = None if target_token is None else decode(target_token)
+    return PythonProgram(kind, target, tuple(_words(arguments)))
 
 
 def _is_literal_token(token: str) -> bool:

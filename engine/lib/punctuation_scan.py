@@ -12,7 +12,7 @@ try:
         DIRECTIVE_COMMENT_RE,
         HEADER_COMMENT_RE,
     )
-    from .file_kinds import _is_config, _is_prose
+    from .file_kinds import _is_prose
     from .findings import finding_row, spanning
     from .markup import (
         FencePolicy,
@@ -32,7 +32,7 @@ except ImportError:
         DIRECTIVE_COMMENT_RE,
         HEADER_COMMENT_RE,
     )
-    from file_kinds import _is_config, _is_prose
+    from file_kinds import _is_prose
     from findings import finding_row, spanning
     from markup import (
         FencePolicy,
@@ -92,6 +92,11 @@ class _PunctuationLine(NamedTuple):
     prose_dash: str
 
 
+class _PunctuationFile(NamedTuple):
+    prose: bool
+    config: bool
+
+
 @dataclass(slots=True)
 class ColonCount:
     limit: int
@@ -129,20 +134,19 @@ def _clean_view(line: str, language: str, config: bool = False) -> str:
     return german_punctuation.german_view(clean) if language == GERMAN else clean
 
 
-def _punctuation_views(path: str, scan_line: _PunctuationLine, language: str) -> _PunctuationLine:
-    config = _is_config(path)
+def _punctuation_views(scan_line: _PunctuationLine, language: str, config: bool) -> _PunctuationLine:
     whole = _clean_view(scan_line.whole, language, config)
     return _PunctuationLine(whole, _clean_view(scan_line.prose_dash, language) if config else whole)
 
 
-def _punctuation_texts(path: str, views: _PunctuationLine, prose: bool) -> dict[str, str]:
-    prose_part = _punctuation_prose_part(path, views.prose_dash, prose)
-    semicolon = "" if _is_config(path) else URL_RE.sub("", prose_part)
+def _punctuation_texts(views: _PunctuationLine, prose: bool, config: bool) -> dict[str, str]:
+    prose_part = _punctuation_prose_part(views.prose_dash, prose, config)
+    semicolon = "" if config else URL_RE.sub("", prose_part)
     return {"clean": views.whole, "prose": prose_part, "semicolon": semicolon}
 
 
-def _colon_text(source: _SourceLine, visible: str, prose: bool, language: str, fallback: str) -> str:
-    if prose or _is_config(source.path) or ":" not in source.text or source.path.lower().endswith((".py", ".pyi")):
+def _colon_text(source: _SourceLine, visible: str, prose: bool, language: str, fallback: str, config: bool) -> str:
+    if prose or config or ":" not in source.text or source.path.lower().endswith((".py", ".pyi")):
         return fallback
     citation = match_comment_citation(citation_comment_markers(source.path), source.text)
     if citation is None:
@@ -155,12 +159,14 @@ def _colon_text(source: _SourceLine, visible: str, prose: bool, language: str, f
 
 
 def _scan_punctuation(
-    source_line: _SourceLine, scan_line: _PunctuationLine, prose: bool, language: str = ENGLISH, colons: ColonCount | None = None,
+    source_line: _SourceLine, scan_line: _PunctuationLine, file_kind: _PunctuationFile,
+    language: str = ENGLISH, colons: ColonCount | None = None,
 ) -> list[dict]:
+    prose, config = file_kind
     rules = GERMAN_PUNCTUATION_RULES if language == GERMAN else PUNCTUATION_RULES
-    texts = _punctuation_texts(source_line.path, _punctuation_views(source_line.path, scan_line, language), prose)
+    texts = _punctuation_texts(_punctuation_views(scan_line, language, config), prose, config)
     if colons is not None:
-        colons.count(source_line, _colon_text(source_line, scan_line.prose_dash, prose, language, texts["semicolon"]))
+        colons.count(source_line, _colon_text(source_line, scan_line.prose_dash, prose, language, texts["semicolon"], config))
     rows = []
     for target, regexes, rule, detail, action in rules:
         found = _first_match(regexes, texts[target])
@@ -193,8 +199,8 @@ def _strip_punctuation_blocks(path: str, text: str, prose: bool | None = None) -
     )
 
 
-def _punctuation_prose_part(path: str, line: str, prose: bool) -> str:
-    if _is_config(path):
+def _punctuation_prose_part(line: str, prose: bool, config: bool) -> str:
+    if config:
         return "" if SHELL_IN_CONFIG_RE.search(line) else line
     if prose:
         return line

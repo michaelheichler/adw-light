@@ -253,6 +253,18 @@ def split_edited_paths(payload: object, authored: frozenset[str] | None = None) 
     return (*found, *written), imported
 
 
+def unexpanded_targets(payload: object) -> tuple[str, ...]:
+    fields = exact_string_dict(payload)
+    if _exact_string(fields, "tool_name").lower() != "bash":
+        return ()
+    try:
+        from .shell_write_paths import unexpanded_write_targets
+    except ImportError:
+        from shell_write_paths import unexpanded_write_targets
+    text = _edit_text_from(_tool_input_from(fields))
+    return tuple(unexpanded_write_targets(text, _exact_string(fields, "cwd") or None))
+
+
 def _bash_split(text: str, cwd: str | None, authored: frozenset[str] | None) -> tuple[tuple[str, ...], tuple[str, ...]]:
     try:
         from . import pre_bash

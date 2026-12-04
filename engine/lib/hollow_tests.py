@@ -9,13 +9,13 @@ from typing import TYPE_CHECKING
 try:
     from .code_units import UnitRow, unit_scan
     from .comment_free import comment_free_lines
-    from .findings import finding_row, spanning
+    from .findings import VerdictKind, finding_row, spanning
     from .language_views import merged_findings
     from .scan_lines import _line_or_blank
 except ImportError:
     from code_units import UnitRow, unit_scan
     from comment_free import comment_free_lines
-    from findings import finding_row, spanning
+    from findings import VerdictKind, finding_row, spanning
     from language_views import merged_findings
     from scan_lines import _line_or_blank
 if TYPE_CHECKING:
@@ -41,10 +41,23 @@ def _hollow_test_findings(context: _ScanContext, lines: list[str]) -> list[dict]
     if isinstance(context.tree, ast.Module):
         return _hollow_rows(context, _python_hollow_rows(context.tree, context.text))
     scan = unit_scan(context.path, context.text)
-    if scan is not None and not scan.partial:
+    if scan is None:
+        return _report_only(_lexer_hollow_rows(context, lines))
+    if not scan.partial:
         return _hollow_rows(context, scan.hollow)
-    lexer = _scan_hollow_test_blocks(context.path, lines, comment_free_lines(context.path, context.text))
-    return merged_findings(_hollow_rows(context, scan.hollow), lexer) if scan is not None else lexer
+    return merged_findings(_hollow_rows(context, scan.hollow), _lexer_hollow_rows(context, lines))
+
+
+def _report_only(rows: list[dict]) -> list[dict]:
+    return [{**row, "severity": VerdictKind.OBSERVE.value} for row in rows]
+
+
+def _lexer_hollow_rows(context: _ScanContext, lines: list[str]) -> list[dict]:
+    blocks = _scan_hollow_test_blocks(context.path, lines, comment_free_lines(context.path, context.text))
+    one_line = (
+        _hollow_test_line_findings(context.path, number, line) for number, line in enumerate(lines, 1)
+    )
+    return merged_findings(blocks, [row for rows in one_line for row in rows])
 
 
 def _hollow_rows(context: _ScanContext, rows: Iterable[UnitRow]) -> list[dict]:

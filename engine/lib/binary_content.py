@@ -1,27 +1,18 @@
 from __future__ import annotations
 
 import codecs
+from collections.abc import Mapping
 from pathlib import PurePath
 
 try:
-    from .brace_functions import BRACE_LANGUAGE_EXTS
-    from .markup import (
-        COMMENTABLE_EXTS, CONFIG_EXTS, DATA_TEXT_EXTS, LOG_EXTS, MIXED_LANGUAGE_EXTS, PLAIN_TEXT_EXTS, PROSE_EXTS, SCRIPT_EXTS,
-    )
-    from .test_units import LANGUAGES
+    from . import language_index
 except ImportError:
-    from brace_functions import BRACE_LANGUAGE_EXTS
-    from markup import (
-        COMMENTABLE_EXTS, CONFIG_EXTS, DATA_TEXT_EXTS, LOG_EXTS, MIXED_LANGUAGE_EXTS, PLAIN_TEXT_EXTS, PROSE_EXTS, SCRIPT_EXTS,
-    )
-    from test_units import LANGUAGES
+    import language_index
 
-CONTENT_SAMPLE_BYTES = 8192
-TEXT_SUFFIXES = (
-    PROSE_EXTS | CONFIG_EXTS | COMMENTABLE_EXTS | SCRIPT_EXTS | MIXED_LANGUAGE_EXTS | PLAIN_TEXT_EXTS
-    | LOG_EXTS | DATA_TEXT_EXTS | BRACE_LANGUAGE_EXTS | frozenset(LANGUAGES)
-)
+CONTENT_SAMPLE_BYTES = 8000
 TEXT_BOMS = (b"\xff\xfe", b"\xfe\xff", b"\xef\xbb\xbf")
+BINARY_ATTRIBUTES = (("binary", "set"), ("diff", "unset"), ("text", "unset"))
+BINARY_ATTRIBUTE_NAMES = tuple(name for name, _ in BINARY_ATTRIBUTES)
 TEXT_CONTROLS = frozenset("\t\n\r\f\v\b\x1b")
 SHEBANG = b"#!"
 STRANGE_SHARE = 1 / 3
@@ -65,7 +56,7 @@ def _encoded(content: bytes | str) -> bytes:
 
 
 def _sample(content: bytes | str) -> bytes:
-    return _encoded(content[:CONTENT_SAMPLE_BYTES])
+    return _encoded(content[:CONTENT_SAMPLE_BYTES])[:CONTENT_SAMPLE_BYTES]
 
 
 def strange_share(data: bytes) -> float:
@@ -101,16 +92,27 @@ def _clean_text(sample: bytes) -> bool:
     return not any(ord(char) < 0x20 and char not in TEXT_CONTROLS for char in text)
 
 
-def is_binary_content(path: str | PurePath, content: bytes | str) -> bool:
+def is_linguist_text(path: str | PurePath) -> bool:
+    return language_index.resolve(str(path)) != language_index.UNRESOLVED
+
+
+def is_marked_binary(attributes: Mapping[str, str]) -> bool:
+    return any(attributes.get(name) == value for name, value in BINARY_ATTRIBUTES)
+
+
+def is_binary_content(
+    path: str | PurePath, content: bytes | str, attributes: Mapping[str, str] | None = None,
+) -> bool:
     sample = _sample(content)
     if sample.startswith(TEXT_BOMS):
         return False
+    if b"\0" in sample or is_marked_binary(attributes or {}):
+        return True
     suffix = PurePath(str(path)).suffix.lower()
     if sample.startswith(TEXTUAL_HEADERS.get(suffix, ())):
         return True
-    if sample.startswith(SHEBANG) or (suffix and suffix in TEXT_SUFFIXES):
+    known_text = bool(suffix) and is_linguist_text(path)
+    if sample.startswith(SHEBANG) or known_text:
         return False
-    if b"\0" in sample:
-        return True
     dense = strange_share(_encoded(content)) > STRANGE_SHARE
     return _signed(sample) or dense if suffix else _executable(sample) and dense

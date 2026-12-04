@@ -11,10 +11,12 @@ try:
     from ..brace_functions import block_ends, masked_code
     from ..shell_syntax import _command_word_index
     from ..shell_text import shell_tokens, shell_words
+    from ..test_units import table_language
 except ImportError:
-    from lib.brace_functions import block_ends, masked_code
-    from lib.shell_syntax import _command_word_index
-    from lib.shell_text import shell_tokens, shell_words
+    from brace_functions import block_ends, masked_code
+    from shell_syntax import _command_word_index
+    from shell_text import shell_tokens, shell_words
+    from test_units import table_language
 
 def named_test_path(path):
     try:
@@ -31,8 +33,12 @@ VERBS = {"init", "clone", "commit", "add", "checkout", "switch"}
 JS_CALL = re.compile(r"\b(execSync|exec|spawnSync|spawn|execFileSync)\s*\(")
 STRING = re.compile(r'''\s*(['"])([^'"\\]*)\1''')
 SETUP = re.compile(r"\b(?:beforeEach|setup)\s*\([^{};]*\)\s*(?:=>\s*)?\{|\bfunction\s+setup\s*\([^)]*\)\s*\{")
-LANG = {**dict.fromkeys((".sh", ".bash", ".ksh", ".zsh", ".bats"), "shell"), ".py": "python",
-        **dict.fromkeys((".js", ".jsx", ".ts", ".tsx", ".cjs", ".mjs", ".cts", ".mts"), "js")}
+BATS_SUFFIX = ".bats"
+LANG = {
+    "Shell": "shell",
+    "Python": "python",
+    **dict.fromkeys(("JavaScript", "TypeScript", "TSX"), "js"),
+}
 
 
 def _builds(words):
@@ -176,10 +182,11 @@ def check(unit, text):
 def file_rows(path, text):
     from . import _set_findings
 
-    suffix = PurePath(path).suffix.lower()
-    if suffix not in LANG or not (suffix == ".bats" or named_test_path(path)):
+    language = table_language(LANG, path)
+    bats_file = PurePath(path).suffix.lower() == BATS_SUFFIX
+    if language is None or not (bats_file or named_test_path(path)):
         return []
-    unit = Unit(path, "test file", 1, text.count("\n") + 1, text, LANG[suffix])
+    unit = Unit(path, "test file", 1, text.count("\n") + 1, text, LANG[language])
     return _set_findings(RULE_SET, unit, text)
 
 
