@@ -84,3 +84,13 @@ Every such row has the same seven fields, `ts`, `session_id`, `hook`, `event`, `
 ## The main session edits CLAUDE.md, not a plan (2026-11-27)
 
 The owner set the same rule for CLAUDE.md line 46 (D5). A hook crash fails closed, and a run-out budget, a limit or unreadable input reports not checked and passes. Git ignores CLAUDE.md and `.claude/rules`, so no plan carries them. The main session edits CLAUDE.md on disk after this phase passes (D6).
+
+## A block opener in plain code is not a comment (0.1.4.1, 2026-12-06)
+
+When a tree-sitter grammar reads the whole file, a `/*` or `<!--` opens a comment only when that comment fits the grammar. Before, `rm -rf /var/lib/apt/lists/*` in a Dockerfile opened a block comment that ran to the end of the file. Every later line then counted as a comment that restates the code, and ADW refused the edit.
+
+- The comment must end inside the smallest named syntax node around its opener. A Dockerfile glob sits in a shell fragment that ends at the line end, so it is not a comment. A real C or Rust block comment sits in a comment node, so it is.
+- A comment without a closer counts in two cases. It starts inside a grammar comment that runs to the end of the file, or its node runs to the end of the file. An unclosed `<!--` in a PHP template keeps its finding, because in HTML it turns the rest of the page into a comment.
+- `#` and `//` outside a comment node still count. A Dockerfile or Makefile hands such a line to the shell, where `#` starts a real comment.
+- A file whose parse has errors gets the same correction in its second lexer reading, except where the comment overlaps the error region.
+- Files with HTML script regions and languages without a grammar keep the old lexer reading.
