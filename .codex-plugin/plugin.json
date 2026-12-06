@@ -4,6 +4,6 @@
   "author": {
     "name": "ADW Lite maintainers"
   },
-  "version": "0.1.4",
+  "version": "0.1.4.1",
   "hooks": "./.codex-plugin/empty-hooks.json"
 }

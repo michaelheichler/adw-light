@@ -67,6 +67,8 @@ _NO_SPACE_HASH = "(?=(?:" + _MARKER_TAGS + r")\b)"
 COMMENT_RE = re.compile(r"^\s*(?:///?[ \t]*|#(?!\!)(?:[ \t]+|(?=$)|" + _NO_SPACE_HASH + r")|/\*[ \t]*)(.*)")
 INLINE_HASH_COMMENT_RE = re.compile(r"(?:^|(?<=\s))#(?!\!)(?:[ \t]+|(?=$)|" + _NO_SPACE_HASH + r")(.*)")
 BLOCK_COMMENT_RE = re.compile(r"/\*.*?(?:\*/|\Z)|<!--.*?(?:-->|\Z)", re.DOTALL)
+BLOCK_OPENER_TO_CLOSER = {"/*": "*/", "<!--": "-->"}
+BLOCK_OPENER_RE = re.compile("|".join(map(re.escape, BLOCK_OPENER_TO_CLOSER)))
 BLOCK_COMMENT_TAIL_RE = re.compile(
     r"(?P<block>/\*.*?(?:\*/|\Z)|<!--.*?(?:-->|\Z))(?P<tail>[^\n]*)", re.DOTALL,
 )
