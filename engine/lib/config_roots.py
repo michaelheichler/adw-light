@@ -13,8 +13,10 @@ CLAUDE_CACHE_PARTS = ("plugins", "cache", "adw-light", "adw-light")
 STATE_ENV = "ADW_STATE_ROOT"
 WORDING_INDEX_DIR = "wording_index"
 PLUGIN_ROOT_ENV = "CLAUDE_PLUGIN_ROOT"
+ANTIGRAVITY_PLUGIN_ROOT_ENV = "PLUGIN_ROOT"
 CLAUDE_CLIENT_DIRS = (".claude", ".config/claude-code")
 PLUGIN_COPY_DIRS = ("plugins/cache/adw-light", "plugins/marketplaces/adw-light")
+ANTIGRAVITY_PLUGIN_DIR = ".gemini/config/plugins/adw-light"
 ADW_HOME_LEAF = ".adw-lite"
 
 
@@ -263,10 +265,11 @@ def engine_root() -> Path:
 
 
 def release_roots(home: Path) -> tuple[Path, ...]:
-    roots = [engine_root(), install_root(home)]
-    plugin = os.environ.get(PLUGIN_ROOT_ENV, "").strip()
-    if plugin:
-        roots.append(Path(plugin).resolve())
+    roots = [engine_root(), install_root(home), home / ANTIGRAVITY_PLUGIN_DIR]
+    for env_name in (PLUGIN_ROOT_ENV, ANTIGRAVITY_PLUGIN_ROOT_ENV):
+        plugin = os.environ.get(env_name, "").strip()
+        if plugin:
+            roots.append(Path(plugin).resolve())
     candidates = (*claude_config_candidates(home=home), *codex_config_candidates(home=home))
     configs = dict.fromkeys((*candidates, *(Path(os.path.realpath(config)) for config in candidates)))
     roots.extend(config / copy for config in configs for copy in PLUGIN_COPY_DIRS)

@@ -6,6 +6,8 @@ import re
 
 STRING = r'"(?:[^"\\\x00-\x1f]++|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))*+"'
 TOKEN = re.compile(STRING + r'|[{}\[\],:]')
+_PREFIX_KEY_RE = re.compile(r'\s*"([^"\\]+)"\s*:\s*')
+_PREFIX_COMMA_RE = re.compile(r"\s*,")
 
 
 def without_response_strings(raw: str) -> str:
@@ -44,7 +46,7 @@ def _prefix_fields(raw: str, start: int, fields: dict, nested: bool) -> None:
     pos = start
     keys = {"file_path"} if nested else {"session_id", "agent_id", "cwd", "tool_name", "hook_event_name"}
     while pos < len(raw):
-        match = re.compile(r'\s*"([^"\\]+)"\s*:\s*').match(raw, pos)
+        match = _PREFIX_KEY_RE.match(raw, pos)
         if not match:
             return
         key, pos = match.group(1), match.end()
@@ -54,7 +56,7 @@ def _prefix_fields(raw: str, start: int, fields: dict, nested: bool) -> None:
         value, pos = decoder.raw_decode(raw, pos)
         if key in keys and isinstance(value, str):
             fields[key] = value
-        comma = re.compile(r"\s*,").match(raw, pos)
+        comma = _PREFIX_COMMA_RE.match(raw, pos)
         if not comma:
             return
         pos = comma.end()

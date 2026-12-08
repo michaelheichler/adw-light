@@ -47,6 +47,7 @@ Scanner = Callable[[str, str, dict], list]
 Ledger = Callable[..., dict]
 StyleHits = frozenset[RuleKey]
 Findings = dict[RuleKey, str]
+_DEFAULT_SCAN: Scanner = partial(scan_all, document=False)
 
 
 class ModeSelection(NamedTuple):
@@ -65,7 +66,7 @@ class _PromptEvaluation:
     config: dict[str, object]
     selection: ModeSelection
     session: SessionContext
-    scan: Scanner = partial(scan_all, document=False)
+    scan: Scanner = _DEFAULT_SCAN
 
 
 PROMPT_RULES = (
@@ -397,7 +398,7 @@ def _with_advice(response: dict, session_id: str, cfg: dict[str, object]) -> dic
     return pending_advice.deliver(session_id, _config_root(cfg, "state_root"), response)
 
 
-def run(payload: object, config: object = None, *, scan: Scanner = partial(scan_all, document=False), ledger: Ledger = reporting.run_with_ledger) -> dict:
+def run(payload: object, config: object = None, *, scan: Scanner = _DEFAULT_SCAN, ledger: Ledger = reporting.run_with_ledger) -> dict:
     response: dict[str, object] = {}
     try:
         text, session_id, cfg, selection = _evaluation_inputs(payload, config)

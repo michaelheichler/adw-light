@@ -1,6 +1,6 @@
 {
   "commit_script_resolution": ["lib.commit_inputs", "lib.script_directory", "lib.script_files"],
-  "plugin_runtime": ["adw_light", "pre_bash", "lib.config_roots", "lib.protected", "lib.adw_copies", "lib.update_policy", "lib.session_state"],
+  "plugin_runtime": ["adw_light", "pre_bash", "lib.antigravity_adapter", "lib.config_roots", "lib.protected", "lib.adw_copies", "lib.update_policy", "lib.session_state"],
   "revision": "ff17539d2614816e880fbb497214e24c77e03740",
   "modules": [
     "batch",
@@ -8,6 +8,7 @@
     "lib",
     "lib.adw_copies",
     "lib.agent_types",
+    "lib.antigravity_adapter",
     "lib.archive_commands",
     "lib.archive_members",
     "lib.archive_targets",

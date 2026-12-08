@@ -65,11 +65,12 @@ for _module_name in ("lib.git_port", "engine.lib.git_port", "git_port"):
     sys.modules.setdefault(_module_name, sys.modules[__name__])
 
 
-_active: ContextVar[GitView] = ContextVar("adw_git_view", default=CliGitView())
+_active: ContextVar[GitView | None] = ContextVar("adw_git_view", default=None)
 
 
 def view() -> GitView:
-    return _active.get()
+    current = _active.get()
+    return CliGitView() if current is None else current
 
 
 @contextmanager

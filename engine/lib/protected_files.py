@@ -11,12 +11,15 @@ except ImportError:
     import config_roots as config_paths
 
 AGENT_FILE_SUFFIXES = frozenset({".md", ".toml"})
-CLIENT_HOME_DIRS = frozenset({".claude", ".codex", ".pi", ".omp", ".agents", ".config", ".local"})
+CLIENT_HOME_DIRS = frozenset({".claude", ".codex", ".pi", ".omp", ".agents", ".config", ".local", ".gemini"})
 WIRING_FILES = frozenset({
     (".claude", "settings.json"),
     (".claude", "settings.local.json"),
     (".codex", "config.toml"),
     (".codex", "hooks.json"),
+    (".gemini", "config", "hooks.json"),
+    (".gemini", "config", "config.json"),
+    (".gemini", "config", "plugins.json"),
     (".pi", "agent", "settings.json"),
     (".omp", "agent", "settings.json"),
 })

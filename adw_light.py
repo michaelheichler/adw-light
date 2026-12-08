@@ -15,6 +15,8 @@ ROOT = Path(__file__).resolve().parent
 EVENTS = {
     "SessionStart": "session_start",
     "UserPromptSubmit": "prompt_submit",
+    "PreInvocation": "prompt_submit",
+    "PostInvocation": "",
     "PreToolUse": "pre_tool",
     "PostToolUse": "record",
     "PostToolBatch": "batch",
@@ -68,7 +70,7 @@ def run(
     module_name = EVENTS.get(event)
     if event == "PostToolUse" and payload.get("tool_name", "").startswith("mcp__"):
         module_name = "mcp_success"
-    if module_name is None:
+    if not module_name:
         return {}
     module = import_module(module_name)
     if event == "SessionStart":
@@ -101,11 +103,37 @@ def overflow_response(event: str, payload: dict, config: dict) -> dict:
     return hookio.system_message(reason)
 
 
+def _dispatch_antigravity(event: str, payload: dict, config: dict, *, started_at: float | None = None) -> dict:
+    hookio = import_module("lib.hookio")
+    adapter = import_module("lib.antigravity_adapter")
+    if payload is hookio.INPUT_OVERFLOW:
+        return adapter.format_response(event, overflow_response(event, payload, config), payload, config)
+    if payload is hookio.PARSE_FAILURE:
+        reason = import_module("lib.catalog_actions").notice_text("event_unreadable")
+        raw = hookio.deny(reason) if event == "PreToolUse" else hookio.stop_block(reason)
+        return adapter.format_response(event, raw, {}, config)
+    normalized = adapter.normalize_event_and_payload(event, payload)
+    if normalized.passthrough:
+        return {}
+    if normalized.advice_only:
+        session_id = normalized.payload.get("session_id", "")
+        delivered = (
+            import_module("lib.pending_advice").deliver(session_id, config.get("state_root"), {})
+            if isinstance(session_id, str) and session_id
+            else {}
+        )
+        return adapter.format_response(event, delivered, normalized.payload, config)
+    raw = run(normalized.event, normalized.payload, config, started_at=started_at)
+    return adapter.format_response(event, raw, normalized.payload, config)
+
+
 def _dispatch(event, payload, config, *, started_at: float | None = None):
     hookio = import_module("lib.hookio")
     if not isinstance(payload, dict):
         payload = hookio.PARSE_FAILURE
-    event = event or payload.get("hook_event_name", "")
+    event = event or payload.get("hook_event_name") or payload.get("hookEventName") or ""
+    if import_module("lib.host").is_antigravity_host():
+        return _dispatch_antigravity(event, payload, config, started_at=started_at)
     if payload is hookio.INPUT_OVERFLOW:
         return overflow_response(event, payload, config)
     if payload is hookio.PARSE_FAILURE:
@@ -172,7 +200,9 @@ def run_hook(event, payload, host="claude", state_dir=ROOT / ".state", git_view=
 def _event_of(event: str | None, payload: object) -> str:
     if event:
         return event
-    return payload.get("hook_event_name", "") if isinstance(payload, dict) else ""
+    if not isinstance(payload, dict):
+        return ""
+    return payload.get("hook_event_name") or payload.get("hookEventName") or ""
 
 
 def main() -> None:

@@ -141,13 +141,46 @@ def _safe_fields(fields: dict, keys: tuple[str, ...]) -> dict:
     return safe
 
 
+def _safe_step(step: object) -> object:
+    if not isinstance(step, dict):
+        return step
+    safe = dict(step)
+    sys_msg = safe.get("systemMessage")
+    if isinstance(sys_msg, dict) and isinstance(sys_msg.get("systemMessage"), str):
+        safe["systemMessage"] = {**sys_msg, "systemMessage": _safe_text(sys_msg["systemMessage"])}
+    err_msg = safe.get("errorMessage")
+    if isinstance(err_msg, dict) and isinstance(err_msg.get("userMessage"), str):
+        safe["errorMessage"] = {**err_msg, "userMessage": _safe_text(err_msg["userMessage"])}
+    if isinstance(safe.get("userMessage"), str):
+        safe["userMessage"] = _safe_text(safe["userMessage"])
+    return safe
+
+
+def _compact_step(step: object, limit: int) -> object:
+    if not isinstance(step, dict):
+        return step
+    compact = dict(step)
+    sys_msg = compact.get("systemMessage")
+    if isinstance(sys_msg, dict) and isinstance(sys_msg.get("systemMessage"), str):
+        compact["systemMessage"] = {**sys_msg, "systemMessage": _clip_keeping_tail(sys_msg["systemMessage"], limit)}
+    err_msg = compact.get("errorMessage")
+    if isinstance(err_msg, dict) and isinstance(err_msg.get("userMessage"), str):
+        compact["errorMessage"] = {**err_msg, "userMessage": _clip_keeping_tail(err_msg["userMessage"], limit)}
+    if isinstance(compact.get("userMessage"), str):
+        compact["userMessage"] = _clip_keeping_tail(compact["userMessage"], limit)
+    return compact
+
+
 def _sanitized_payload(payload: dict) -> dict:
-    safe_payload = _safe_fields(payload, ("reason", "systemMessage"))
+    safe_payload = _safe_fields(payload, ("reason", "systemMessage", "terminationBehavior"))
     specific = safe_payload.get("hookSpecificOutput")
     if isinstance(specific, dict):
         safe_payload["hookSpecificOutput"] = _safe_fields(
             specific, ("hookEventName", "permissionDecision", "additionalContext", "permissionDecisionReason"),
         )
+    steps = safe_payload.get("injectSteps")
+    if isinstance(steps, list):
+        safe_payload["injectSteps"] = [_safe_step(step) for step in steps]
     return safe_payload
 
 
@@ -168,6 +201,13 @@ def sends_whole(payload: dict) -> bool:
 
 
 def _compacted(safe_payload: dict, model: int, user: int) -> dict:
+    if "injectSteps" in safe_payload and isinstance(safe_payload["injectSteps"], list):
+        compacted: dict[str, object] = {
+            "injectSteps": [_compact_step(step, model) for step in safe_payload["injectSteps"]],
+        }
+        if isinstance(safe_payload.get("terminationBehavior"), str):
+            compacted["terminationBehavior"] = _clip_utf8(safe_payload["terminationBehavior"], 64)
+        return compacted
     if "decision" in safe_payload:
         reason = _clip_keeping_tail(safe_payload.get("reason", ""), model)
         compacted = {"decision": _clip_utf8(safe_payload["decision"], 64), "reason": reason}

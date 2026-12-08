@@ -91,6 +91,9 @@ class Gates(NamedTuple):
     mcp: Gate = _load_gate("pre_mcp")
 
 
+DEFAULT_GATES = Gates()
+
+
 def _dispatch(payload: dict, config: dict | None, gates: Gates) -> dict:
     if _invalid_payload(payload):
         return deny(payload_failure(UNREADABLE_PAYLOAD))
@@ -106,7 +109,7 @@ def _dispatch(payload: dict, config: dict | None, gates: Gates) -> dict:
     return {}
 
 
-def run(payload: dict, config: dict | None = None, *, gates: Gates = Gates()) -> dict:
+def run(payload: dict, config: dict | None = None, *, gates: Gates = DEFAULT_GATES) -> dict:
     try:
         return _dispatch(payload, config, gates)
     except Exception as exc:

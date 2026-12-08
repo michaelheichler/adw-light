@@ -15,7 +15,8 @@ CLAUDE = "claude"
 CODEX = "codex"
 OMP = "omp"
 COWORK = "cowork"
-SUPPORTED = (CLAUDE, CODEX, OMP, COWORK)
+ANTIGRAVITY = "antigravity"
+SUPPORTED = (CLAUDE, CODEX, OMP, COWORK, ANTIGRAVITY)
 
 OMP_ENV = "OMPCODE"
 COWORK_ENV = "CLAUDE_CODE_IS_COWORK"
@@ -28,6 +29,7 @@ class UnknownHostError(RuntimeError):
 class Wiring(StrEnum):
     CLAUDE = CLAUDE
     CODEX = CODEX
+    ANTIGRAVITY = ANTIGRAVITY
 
 
 def parse_wiring(value: str | None) -> Wiring:
@@ -60,7 +62,10 @@ def _flag(environment: Mapping[str, str] | None, name: str) -> bool:
 
 
 def current_host(wiring: str, environment: Mapping[str, str] | None = None) -> str:
-    if parse_wiring(wiring) is Wiring.CODEX:
+    parsed = parse_wiring(wiring)
+    if parsed is Wiring.ANTIGRAVITY:
+        return ANTIGRAVITY
+    if parsed is Wiring.CODEX:
         return OMP if _flag(environment, OMP_ENV) else CODEX
     return COWORK if _flag(environment, COWORK_ENV) else CLAUDE
 
@@ -71,6 +76,10 @@ def active_host(environment: Mapping[str, str] | None = None) -> str:
 
 def is_codex_host() -> bool:
     return active_wiring() is Wiring.CODEX
+
+
+def is_antigravity_host() -> bool:
+    return active_wiring() is Wiring.ANTIGRAVITY
 
 
 def is_omp_host(environment: Mapping[str, str] | None = None) -> bool:

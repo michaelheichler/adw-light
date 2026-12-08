@@ -145,9 +145,8 @@ def _run(payload: dict, config: dict | None, until: float) -> dict:
     if notice := unreadable_state_notice(payload, cfg, "stop"):
         return {} if host.is_codex_host() else system_message(notice)
     session_id = payloads.session_id(payload)
-    retry_turn_id = turn_retry.retry_turn_id(session_id, cfg.get("state_root"))
-    state_turn_id = _closed_turn_id(session_id, cfg, payloads.stop_hook_active(payload))
-    known = payloads.turn_id(payload) or retry_turn_id or state_turn_id
+    turn_retry.retry_turn_id(session_id, cfg.get("state_root"))
+    _closed_turn_id(session_id, cfg, payloads.stop_hook_active(payload))
     return run_with_ledger(
         hook="stop",
         payload=payload,

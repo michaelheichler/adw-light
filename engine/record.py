@@ -261,8 +261,8 @@ def _scan_paths(
 def _projected_payload(payload: dict) -> RecordPayload:
     projected = record_payload(payload)
     identity = normalize_payload(payload)
-    for field in ("session_id", "cwd", "tool_name", "tool_use_id"):
-        projected[field] = identity[field]
+    for key in ("session_id", "cwd", "tool_name", "tool_use_id"):
+        projected[key] = identity[key]
     return projected
 
 

@@ -306,14 +306,42 @@ def _is_claude_settings(path: Path | None) -> bool:
     return path.parent.name.lower() == ".claude" and name.startswith("settings") and name.endswith(".json")
 
 
+def _is_antigravity_config(path: Path | None) -> bool:
+    if path is None:
+        return False
+    return (
+        path.name.lower() == "config.json"
+        and path.parent.name.lower() == "config"
+        and path.parent.parent.name.lower() == ".gemini"
+    )
+
+
+def _antigravity_switches_off(settings: dict) -> bool:
+    plugins = settings.get("plugins")
+    if not isinstance(plugins, dict):
+        return False
+    for key, value in plugins.items():
+        if key.lower().startswith(WATCHER_NAME_PREFIX) and isinstance(value, dict) and value.get("enabled") is False:
+            return True
+    return False
+
+
 def _switches_watcher_off(paths: tuple[Path | None, Path], content: str | None) -> bool:
-    if not content or not any(_is_claude_settings(path) for path in paths):
+    if not content:
+        return False
+    is_claude = any(_is_claude_settings(path) for path in paths)
+    is_ag = any(_is_antigravity_config(path) for path in paths)
+    if not (is_claude or is_ag):
         return False
     try:
         settings = json.loads(content)
     except ValueError:
         return False
     if not isinstance(settings, dict):
+        return False
+    if is_ag and _antigravity_switches_off(settings):
+        return True
+    if not is_claude:
         return False
     if settings.get("disableAllHooks") not in (None, False):
         return True

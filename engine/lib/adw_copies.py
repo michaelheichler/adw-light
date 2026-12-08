@@ -20,6 +20,7 @@ CLI_RECORD = ".claude/plugins/installed_plugins.json"
 ACCOUNT_LABEL = "Claude account plugin (Desktop and Cowork)"
 CLI_LABEL = "Claude Code plugin"
 SHARED_LABEL = "Codex and OMP install"
+ANTIGRAVITY_LABEL = "Antigravity plugin"
 Release = str
 
 
@@ -47,11 +48,14 @@ def own_root() -> Path:
 
 
 def is_adw(root: Path) -> bool:
-    try:
-        manifest = json.loads((root / ".claude-plugin" / "plugin.json").read_text(encoding="utf-8")[:HEAD_BYTES])
-    except (OSError, ValueError):
-        return False
-    return type(manifest) is dict and manifest.get("name") == PLUGIN_NAME
+    for manifest_path in (root / ".claude-plugin" / "plugin.json", root / "plugin.json"):
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8")[:HEAD_BYTES])
+        except (OSError, ValueError):
+            continue
+        if type(manifest) is dict and manifest.get("name") == PLUGIN_NAME:
+            return True
+    return False
 
 
 def _cli_roots(home: Path) -> list[Path]:
@@ -79,6 +83,7 @@ def copies(home: Path | None = None) -> list[Copy]:
     base = config_paths.home_root(home)
     labelled = [(root, CLI_LABEL) for root in _cli_roots(base)]
     labelled += [(config_paths.install_root(base), SHARED_LABEL)]
+    labelled += [(base / config_paths.ANTIGRAVITY_PLUGIN_DIR, ANTIGRAVITY_LABEL)]
     labelled += [(root, ACCOUNT_LABEL) for root in account_roots(base)]
     found = []
     for root, label in labelled:

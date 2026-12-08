@@ -4,123 +4,29 @@ import ast
 import fnmatch
 import os
 import re
-from collections.abc import Iterator
 from typing import NamedTuple, cast
 
 try:
-    from . import doc_conventions, fixture_prose, language_index, language_layer, not_checked
-    from . import program_output, reporting, scan_input
+    from . import (
+        doc_conventions,
+        families,
+        fixture_prose,
+        german_punctuation,
+        german_rules,
+        grammar_spans,
+        language_index,
+        language_layer,
+        not_checked,
+        program_output,
+        reporting,
+        scan_input,
+        test_rules,
+    )
     from .catalog_actions import action_text
-    from .comment_rules import (
-        COMMENT_RE,
-        DEFERRED_TAG_RE,
-        HEADER_COMMENT_RE,
-        READABILITY_RULES,
-        is_readable_comment,
-        scan_comment_line,
-        scan_comment_contract,
-        shape_passed_removed,
-    )
-    from . import families, grammar_spans, german_punctuation, german_rules, shell_units, test_rules
-    from .german_document_rules import scan_german_document
-    from .prose_language import ENGLISH, GERMAN, ParagraphLanguage, allowed_languages, paragraph_languages
+    from .code_length_scan import _file_length_findings, _function_length_findings, file_length_findings
+    from .comment_rules import is_readable_comment, scan_comment_contract, scan_comment_line, shape_passed_removed
     from .config import DEFAULTS, calibrated_findings, contract_strings, effective_config, family_enabled
-    from .findings import Outcome, VerdictKind, finding_row
-    from .markup import (
-        TEMPLATE_EXPRESSION_RE,
-        CommentSource,
-        FencePolicy,
-        heading_line_numbers,
-        markdown_lines,
-        mask_double_quoted,
-        mask_quoted,
-        is_table_separator_row as _is_table_separator_row,
-        RegionKind,
-        _blank_keep_newlines,
-        _inline_code_gap,
-        _mask_markup,
-        _sniff_prose,
-        _strip_english_hidden,
-        _strip_inline_code,
-        comment_scan_source,
-        extract_regions,
-        is_markdown,
-        render_regions,
-        replace_inline_code,
-    )
-    from .brace_functions import long_brace_functions
-    from .code_units import long_rows, merged_rows, unit_scan
-    from .comment_free import comment_free_lines
-    from .language_views import comment_views, merged_findings, script_layer_reasons
-    from .machine_paths import path_findings
-    from .parataxis import scan_parataxis
-    from .prose_structure import scan_prose_structure
-    from .slop_phrase import EnglishRule, PhraseFamily, _temporal_day, phrase_family_matches, phrase_text, scan_slop_phrases
-    from .slop_structure import scan_slop_structure
-    from .ste_rules import scan_ste
-except ImportError:
-    import doc_conventions
-    import fixture_prose
-    import language_index
-    import language_layer
-    import not_checked
-    import program_output
-    import reporting
-    import scan_input
-    from catalog_actions import action_text
-    from comment_rules import (
-        COMMENT_RE,
-        DEFERRED_TAG_RE,
-        HEADER_COMMENT_RE,
-        READABILITY_RULES,
-        is_readable_comment,
-        scan_comment_line,
-        scan_comment_contract,
-        shape_passed_removed,
-    )
-    import families
-    import grammar_spans
-    import german_punctuation
-    import german_rules
-    import shell_units
-    import test_rules
-    from german_document_rules import scan_german_document
-    from prose_language import ENGLISH, GERMAN, ParagraphLanguage, allowed_languages, paragraph_languages
-    from config import DEFAULTS, calibrated_findings, contract_strings, effective_config, family_enabled
-    from findings import Outcome, VerdictKind, finding_row
-    from markup import (
-        TEMPLATE_EXPRESSION_RE,
-        CommentSource,
-        FencePolicy,
-        heading_line_numbers,
-        markdown_lines,
-        mask_double_quoted,
-        mask_quoted,
-        is_table_separator_row as _is_table_separator_row,
-        RegionKind,
-        _blank_keep_newlines,
-        _inline_code_gap,
-        _mask_markup,
-        _sniff_prose,
-        _strip_english_hidden,
-        _strip_inline_code,
-        comment_scan_source,
-        extract_regions,
-        is_markdown,
-        render_regions,
-        replace_inline_code,
-    )
-    from brace_functions import long_brace_functions
-    from code_units import long_rows, merged_rows, unit_scan
-    from comment_free import comment_free_lines
-    from language_views import comment_views, merged_findings, script_layer_reasons
-    from machine_paths import path_findings
-    from parataxis import scan_parataxis
-    from prose_structure import scan_prose_structure
-    from slop_phrase import EnglishRule, PhraseFamily, _temporal_day, phrase_family_matches, phrase_text, scan_slop_phrases
-    from slop_structure import scan_slop_structure
-    from ste_rules import scan_ste
-try:
+    from .english_line_scan import _scan_english
     from .file_kinds import (
         ProseBasis,
         _code_file,
@@ -132,56 +38,61 @@ try:
         kind_is_uncertain,
         language_overrides,
     )
-    from .scan_lines import _SourceLine, _line_or_blank
+    from .findings import Outcome, VerdictKind, finding_row
+    from .german_document_rules import scan_german_document
+    from .hollow_tests import _hollow_test_findings
+    from .language_views import comment_views, merged_findings, script_layer_reasons
+    from .machine_paths import path_findings
+    from .markup import (
+        TEMPLATE_EXPRESSION_RE,
+        CommentSource,
+        RegionKind,
+        _blank_keep_newlines,
+        _inline_code_gap,
+        _mask_markup,
+        _strip_english_hidden,
+        comment_scan_source,
+        extract_regions,
+        heading_line_numbers,
+        is_markdown,
+        mask_double_quoted,
+        render_regions,
+        replace_inline_code,
+    )
+    from .parataxis import scan_parataxis
+    from .prose_language import ENGLISH, GERMAN, ParagraphLanguage, allowed_languages, paragraph_languages
+    from .prose_structure import scan_prose_structure
     from .punctuation_scan import (
         ColonCount,
-        BAD_DASH_RE,
-        DASH_BREAK_RE,
-        DECADE_APOS_RE,
-        GERMAN_PUNCTUATION_RULES,
-        ITS_APOS_RE,
-        MINUS_AS_DASH_RE,
-        PRONOUN_APOS_RE,
-        PROSE_COLON_RE,
-        PROSE_DASH_RE,
-        PROSE_SEMICOLON_RE,
-        PUNCTUATION_RULES,
         PunctuationInput,
-        SHELL_IN_CONFIG_RE,
-        SPACED_HYPHEN_RE,
-        URL_RE,
-        WORD_JOIN_HYPHEN_RE,
         _PunctuationFile,
         _PunctuationLine,
-        _clean_view,
-        _config_quoted_view,
-        _first_match,
-        _punctuation_prose_part,
-        _punctuation_texts,
-        _punctuation_views,
         _scan_punctuation,
         _strip_punctuation_blocks,
     )
-    from .english_line_scan import ENGLISH_RULES, _scan_english
-    from .code_length_scan import (
-        _file_length_findings,
-        _function_length_findings,
-        _long_function_rows,
-        _long_functions,
-        file_length_findings,
-    )
-    from .hollow_tests import (
-        ASSERT_RE,
-        PASS_WORD_RE,
-        TEST_START_RE,
-        _hollow_test_findings,
-        _hollow_test_line_findings,
-        _indented_test_body,
-        _looks_like_empty_test,
-        _scan_hollow_test_blocks,
-        _test_block,
-    )
+    from .scan_lines import _SourceLine, _line_or_blank
+    from .slop_phrase import scan_slop_phrases
+    from .slop_structure import scan_slop_structure
+    from .ste_rules import scan_ste
 except ImportError:
+    import doc_conventions
+    import families
+    import fixture_prose
+    import german_punctuation
+    import german_rules
+    import grammar_spans
+    import language_index
+    import language_layer
+    import not_checked
+    import program_output
+    import reporting
+    import scan_input
+    import test_rules
+    from catalog_actions import action_text
+    from code_length_scan import _file_length_findings, _function_length_findings, file_length_findings
+    from comment_rules import is_readable_comment, scan_comment_contract, scan_comment_line, shape_passed_removed
+    from config import DEFAULTS, calibrated_findings, contract_strings, effective_config, family_enabled
+    from english_line_scan import _scan_english
     from file_kinds import (
         ProseBasis,
         _code_file,
@@ -193,55 +104,42 @@ except ImportError:
         kind_is_uncertain,
         language_overrides,
     )
-    from scan_lines import _SourceLine, _line_or_blank
+    from findings import Outcome, VerdictKind, finding_row
+    from german_document_rules import scan_german_document
+    from hollow_tests import _hollow_test_findings
+    from language_views import comment_views, merged_findings, script_layer_reasons
+    from machine_paths import path_findings
+    from markup import (
+        TEMPLATE_EXPRESSION_RE,
+        CommentSource,
+        RegionKind,
+        _blank_keep_newlines,
+        _inline_code_gap,
+        _mask_markup,
+        _strip_english_hidden,
+        comment_scan_source,
+        extract_regions,
+        heading_line_numbers,
+        is_markdown,
+        mask_double_quoted,
+        render_regions,
+        replace_inline_code,
+    )
+    from parataxis import scan_parataxis
+    from prose_language import ENGLISH, GERMAN, ParagraphLanguage, allowed_languages, paragraph_languages
+    from prose_structure import scan_prose_structure
     from punctuation_scan import (
         ColonCount,
-        BAD_DASH_RE,
-        DASH_BREAK_RE,
-        DECADE_APOS_RE,
-        GERMAN_PUNCTUATION_RULES,
-        ITS_APOS_RE,
-        MINUS_AS_DASH_RE,
-        PRONOUN_APOS_RE,
-        PROSE_COLON_RE,
-        PROSE_DASH_RE,
-        PROSE_SEMICOLON_RE,
-        PUNCTUATION_RULES,
         PunctuationInput,
-        SHELL_IN_CONFIG_RE,
-        SPACED_HYPHEN_RE,
-        URL_RE,
-        WORD_JOIN_HYPHEN_RE,
         _PunctuationFile,
         _PunctuationLine,
-        _clean_view,
-        _config_quoted_view,
-        _first_match,
-        _punctuation_prose_part,
-        _punctuation_texts,
-        _punctuation_views,
         _scan_punctuation,
         _strip_punctuation_blocks,
     )
-    from english_line_scan import ENGLISH_RULES, _scan_english
-    from code_length_scan import (
-        _file_length_findings,
-        _function_length_findings,
-        _long_function_rows,
-        _long_functions,
-        file_length_findings,
-    )
-    from hollow_tests import (
-        ASSERT_RE,
-        PASS_WORD_RE,
-        TEST_START_RE,
-        _hollow_test_findings,
-        _hollow_test_line_findings,
-        _indented_test_body,
-        _looks_like_empty_test,
-        _scan_hollow_test_blocks,
-        _test_block,
-    )
+    from scan_lines import _SourceLine, _line_or_blank
+    from slop_phrase import scan_slop_phrases
+    from slop_structure import scan_slop_structure
+    from ste_rules import scan_ste
 read_scannable = scan_input.read_scannable
 scannable_text = scan_input.scannable_text
 _int_setting = scan_input.int_setting
@@ -337,6 +235,7 @@ class _ScanContext(NamedTuple):
     observe_language: bool = False
     markdown: bool = False
     config_file: bool = False
+    heading_lines: frozenset[int] = frozenset()
 
 
 def _scan_context(path: str, text: str, config: dict | None) -> _ScanContext:
@@ -348,13 +247,15 @@ def _scan_context(path: str, text: str, config: dict | None) -> _ScanContext:
     basis = _prose_basis(path, text, overrides)
     prose = basis is not None
     code_file = _code_file(path, text, overrides)
+    markdown = is_markdown(path)
     return _ScanContext(
         path=path, text=text, config=cfg, tree=tree, lines=lines,
         prose=prose, code_file=code_file, active_families=_active_families(path, cfg),
         guessed_prose=basis is ProseBasis.CONTENT,
         uncertain_kind=kind_is_uncertain(path, text, overrides),
         observe_language=is_observe_language(path, text, overrides),
-        markdown=is_markdown(path), config_file=_is_config(path),
+        markdown=markdown, config_file=_is_config(path),
+        heading_lines=heading_line_numbers(text) if markdown else frozenset(),
     )
 
 
@@ -455,7 +356,7 @@ def _scan_line_families(source_line: _SourceLine, families: _LineFamilies, conte
 
 
 def _markdown_heading(context: _ScanContext, number: int) -> bool:
-    return context.markdown and number in heading_line_numbers(context.text)
+    return number in context.heading_lines
 
 
 def _scan_code_line(source_line: _SourceLine, comment_lines: list[str], context: _ScanContext) -> list[dict]:
@@ -571,7 +472,9 @@ def _script_gap(reasons: frozenset[str]) -> _CommentGap:
 
 
 def _span_head(context: _ScanContext, span: grammar_spans.Span) -> str:
-    return context.text.split("\n")[span.start_line][span.start_column:]
+    if not 0 <= span.start_line < len(context.lines):
+        return ""
+    return context.lines[span.start_line][span.start_column:]
 
 
 def _without_unchecked_comments(
