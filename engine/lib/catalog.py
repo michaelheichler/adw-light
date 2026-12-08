@@ -124,7 +124,7 @@ RULES: dict[str, Entry] = {
         "Flags a test that calls the unit under test, asserts, then calls it and asserts again",
     ),
     "narrator_distance": Entry(
-        "Narrator steps back",
+        "Distant narrator",
         "Cuts the move that comments on the subject instead of stating it",
     ),
     "negative_listing": Entry(
@@ -216,7 +216,7 @@ RULES: dict[str, Entry] = {
         "Reports prose where weighted generated-text markers cluster past the threshold",
     ),
     "config_seal": Entry(
-        "Project config is sealed",
+        "Sealed project config",
         "Blocks creating a governing config or editing its enforcement settings",
     ),
     "docstring_narration": Entry(
@@ -260,7 +260,7 @@ RULES: dict[str, Entry] = {
         "Rewrites the adw-test-writer agent file that the test gate trusts",
     ),
     "unscannable_file": Entry(
-        "File cannot be scanned",
+        "File the gate cannot scan",
         "Writes content in a form the scanner cannot read and therefore cannot gate",
     ),
     "watcher_install_surface": Entry(
@@ -345,7 +345,7 @@ RULES: dict[str, Entry] = {
         "Blocks a test that expects a sentence from captured logs, because a text edit turns it red while the logging still works",
     ),
     "literal_location": Entry(
-        "Test types out a file and line",
+        "Literal file and line in a test",
         "Blocks a test that expects a file and line value typed out as a literal instead of built from the fixture variable",
     ),
     "wording_ui_locator": Entry(
@@ -353,6 +353,55 @@ RULES: dict[str, Entry] = {
         "Blocks a UI test that finds an element by visible prose, such as getByText or contains, because a copy edit turns it red while the page still works",
     ),
     **{rule.name: Entry(rule.english.title, rule.english.description) for rule in german_rules.declared()},
+    "unconfirmed_directive": Entry(
+        "Comment looks like a tool switch",
+        "Notes a short comment that reads like a tool switch the shape cannot confirm,"
+        " and never blocks",
+    ),
+    "ste_paragraph_length": Entry(
+        "Paragraph over 6 sentences",
+        "Reports a paragraph longer than the 6-sentence cap",
+    ),
+    "ste_contraction": Entry(
+        "Contraction",
+        "Reports a contraction such as doesn't or it's",
+    ),
+    "ste_progressive_tense": Entry(
+        "Progressive tense",
+        "Reports is, are, was, or were with an -ing verb",
+    ),
+    "ste_gerund_phrase": Entry(
+        "Gerund after a preposition",
+        "Reports a preposition with an -ing verb and an object",
+    ),
+    "doc_comment_size": Entry(
+        "Doc comment too long",
+        "Blocks a doc comment with more than 4 prose lines or 100 words",
+    ),
+    "doc_sentence_length": Entry(
+        "Doc sentence over 25 words",
+        "Blocks a doc comment sentence longer than 25 words",
+    ),
+    "doc_paragraph_length": Entry(
+        "Doc paragraph over 6 sentences",
+        "Blocks a doc comment paragraph longer than 6 sentences",
+    ),
+    "doc_contraction": Entry(
+        "Contraction in a doc comment",
+        "Blocks a contraction such as doesn't in a doc comment",
+    ),
+    "doc_progressive_tense": Entry(
+        "Progressive tense in a doc comment",
+        "Blocks is, are, was, or were with an -ing verb in a doc comment",
+    ),
+    "doc_present_perfect": Entry(
+        "Perfect tense in a doc comment",
+        "Blocks has, have, or had with a participle in a doc comment",
+    ),
+    "doc_gerund_phrase": Entry(
+        "Gerund in a doc comment",
+        "Reports a preposition with an -ing verb and an object in a doc comment",
+    ),
 }
 
 UNGATED_RULES: dict[str, Entry] = {
@@ -378,7 +427,9 @@ UNGATED_RULES: dict[str, Entry] = {
     "utilize": Entry("Long word for use", "Cuts utilize and its forms"),
     "wordiness": Entry("Wordy phrase", "Cuts a long phrase with a short equivalent"),
     "vague_quantity": Entry("Vague quantity", "Cuts a phrase that hides the real number"),
-    "expletive_there": Entry("There-is opening", "Cuts a there-is opening that hides the subject"),
+    "expletive_there": Entry(
+        "There-is sentence start", "Cuts a there-is opening that hides the subject",
+    ),
     "empty_intensifier": Entry("Empty intensifier", "Cuts a modifier that adds emphasis and no meaning"),
     "function_too_long": Entry("Function too long", "Blocks a function over the configured line count"),
     "hollow_test": Entry("Test without an assertion", "Blocks a test that cannot fail"),

@@ -19,6 +19,7 @@ try:
         temp_scope,
         test_units,
     )
+    from .catalog_actions import action_text
     from .findings import Finding, Outcome
     from .language_policy import Kind
     from .not_checked import not_checked_row
@@ -36,6 +37,7 @@ except ImportError:
     import reporting
     import temp_scope
     import test_units
+    from catalog_actions import action_text
     from findings import Finding, Outcome
     from language_policy import Kind
     from not_checked import not_checked_row
@@ -62,20 +64,18 @@ UNREAD_REMOVAL_HOOK = "tests_policy"
 UNREAD_REMOVAL_REASON = "unread_test_removal"
 UNREAD_REMOVAL_DETAIL = "Edit removes test declarations that no test reader could confirm, in "
 UNTYPED_DETAIL = "Test write by a subagent whose hook payload names no agent type, in "
+TEAMMATE_DETAIL = (
+    "Test write by a named teammate whose payload names a team, not an agent type. Spawn the test "
+    "writer without a name. Path: "
+)
 _TEST_NAME_RE = re.compile(
     r"^(?:test_.+\.py|.+_test\.py|conftest\.py|.+_test\.go|.+_spec\.rb"
     r"|.+\.(?:test|spec|cy)\.[cm]?[jt]sx?)$"
 )
 _PYTHON_TEST_NAME_RE = re.compile(r"^(?:test_.+|.+_test)\.py$")
 _JAVA_TEST_RE = re.compile(r"^.+(?:Tests?|IT|Spec)\.(?:java|kt|kts|groovy|scala)$")
-AGENT_ACTION = (
-    f"Delegate this test change to the {TEST_WRITER} agent. If the user wants it"
-    f" done here, ask them to run `{WINDOW_HINT}` in Claude Code or `$adw-config tests allow --for 30m` in Codex."
-)
-OMP_ACTION = (
-    "OMP names no agent on tool calls, so only a timed window opens this gate."
-    f" Ask the user to run `{WINDOW_HINT}` in Claude Code or `$adw-config tests allow --for 30m` in Codex."
-)
+AGENT_ACTION = action_text(RULE).format(writer=TEST_WRITER, hint=WINDOW_HINT)
+OMP_ACTION = action_text(RULE, "omp").format(hint=WINDOW_HINT)
 
 
 class PendingChange(NamedTuple):
@@ -388,8 +388,7 @@ def findings(
     if opened and settings_for is None:
         return []
     cwd = Path(payloads.cwd(gate.payload) or ".")
-    untyped = bool(payloads.agent_id(gate.payload)) and not payloads.agent_type(gate.payload)
-    detail = UNTYPED_DETAIL if untyped else "Test write in "
+    detail = _refusal_detail(gate.payload)
     unique: dict[str, dict] = {}
     unread: list[str] = []
     for change in changes:
@@ -407,6 +406,14 @@ def findings(
     if not opened:
         _record_unnamed(unresolved)
     return list(unique.values())
+
+
+def _refusal_detail(payload: object) -> str:
+    agent_id, agent_type = payloads.agent_id(payload), payloads.agent_type(payload)
+    if agent_id and not agent_type:
+        return UNTYPED_DETAIL
+    teammate = agent_types.is_teammate_name(agent_id, agent_type)
+    return TEAMMATE_DETAIL if teammate else "Test write in "
 
 
 def _record_unread(paths: Iterable[str]) -> None:

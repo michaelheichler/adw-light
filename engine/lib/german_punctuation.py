@@ -3,9 +3,11 @@ from __future__ import annotations
 import re
 
 try:
+    from .catalog_actions import action_text
     from .findings import Finding, spanning
     from .prose_language import GERMAN
 except ImportError:
+    from catalog_actions import action_text
     from findings import Finding, spanning
     from prose_language import GERMAN
 
@@ -23,11 +25,11 @@ WORD_RE = re.compile(r"[^\W\d_]+")
 
 GERMAN_RULES = (
     ("prose", (WRONG_QUOTE_RE,), "quote_marks",
-     "Quote marks do not follow German typography in ", "Use the German pairs „…“ or ‚…‘."),
+     "Quote marks do not follow German typography in ", action_text("quote_marks")),
     ("prose", (GENITIVE_APOSTROPHE_RE,), "genitive_apostrophe",
-     "English genitive apostrophe in ", "Write the genitive s without an apostrophe."),
+     "English genitive apostrophe in ", action_text("genitive_apostrophe")),
     ("prose", (TYPED_ELLIPSIS_RE,), "typed_ellipsis",
-     "Ellipsis typed as periods in ", "Use one … character with no extra period."),
+     "Ellipsis typed as periods in ", action_text("typed_ellipsis")),
 )
 
 
@@ -57,6 +59,6 @@ def dash_cluster_findings(path: str, lines: list[str], languages: list[str]) -> 
         family="punctuation", rule="dash_cluster", line=first,
         detail=f"{len(dash_lines)} spaced dashes in {words} German words in {path}",
         force=True, snippet=lines[first - 1].strip()[:180],
-        action="Replace some dashes with a comma, period, or colon.",
+        action=action_text("dash_cluster"),
         path=None, severity=None, tool_use_id=None, match="\u2013", language=GERMAN,
     ).to_dict(), dash_lines[-1])]

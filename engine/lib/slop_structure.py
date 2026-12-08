@@ -7,23 +7,27 @@ from pathlib import Path
 from typing import NamedTuple, cast
 
 try:
+    from .catalog_actions import action_text
     from .findings import finding_row
     from .findings import FindingDict
     from .slop_phrase import (
         LiteralCheck, _additive_properties, _literal_agency, _ordinary_construction,
-        formulaic_filler_opener, phrase_family_matches, phrase_text,
+        _literal_reading, formulaic_filler_opener, phrase_family_matches, phrase_text,
     )
-    from .markup import mask_quoted
+    from .markup import mask_quoted, replace_inline_code
+    from .parataxis import _code_as_word
     from .prose_structure import _markdown_prose_lines
     from .command_words import command_phrase, command_word
 except ImportError:
+    from catalog_actions import action_text
     from findings import finding_row
     from findings import FindingDict
     from slop_phrase import (
         LiteralCheck, _additive_properties, _literal_agency, _ordinary_construction,
-        formulaic_filler_opener, phrase_family_matches, phrase_text,
+        _literal_reading, formulaic_filler_opener, phrase_family_matches, phrase_text,
     )
-    from markup import mask_quoted
+    from markup import mask_quoted, replace_inline_code
+    from parataxis import _code_as_word
     from prose_structure import _markdown_prose_lines
     from command_words import command_phrase, command_word
 
@@ -230,76 +234,82 @@ STRUCTURE_CANDIDATES = (
         "binary_contrast",
         _BINARY_CONTRAST_RE,
         "Formulaic negation and reversal",
-        "State the positive claim directly.",
+        action_text("binary_contrast"),
         _additive_properties,
     ),
     StructureRule(
         "formulaic_construction",
         _FORMULAIC_CONSTRUCTION_RE,
         "Formulaic relative-clause negation",
-        "Replace the template with a direct description.",
+        action_text("formulaic_construction"),
         _ordinary_construction,
     ),
     StructureRule(
         "false_agency",
         _FALSE_AGENCY_RE,
         "An abstraction receives human agency",
-        "Name the person or action responsible.",
+        action_text("false_agency"),
         _literal_agency,
     ),
     StructureRule(
         "narrator_distance",
         _NARRATOR_DISTANCE_RE,
         "The narrator generalizes about unnamed people",
-        "Name the people or address the reader directly.",
+        action_text("narrator_distance"),
     ),
     StructureRule(
         "passive_voice",
         _PASSIVE_VOICE_RE,
         "Passive voice hides the actor",
-        "Name the actor and use an active verb.",
+        action_text("passive_voice"),
         _is_passive_exception,
     ),
     StructureRule(
         "rhetorical_setup",
         _RHETORICAL_SETUP_RE,
         "A rhetorical setup delays the claim",
-        "Remove the setup and state the claim.",
+        action_text("rhetorical_setup"),
     ),
     StructureRule(
         "negative_listing",
         _NEGATIVE_LISTING_RE,
         "Accumulated negations build to a reveal",
-        "Assert the point without the runway.",
+        action_text("negative_listing"),
     ),
     StructureRule(
         "dramatic_fragmentation",
         _DRAMATIC_FRAGMENT_RE,
         "Sentence fragments manufacture emphasis",
-        "Write complete sentences.",
+        action_text("dramatic_fragmentation"),
     ),
     StructureRule(
         "weak_sentence_starter",
         _WEAK_STARTER_RE,
         "Sentence opens on a question word or a filler start",
-        "Lead with the subject or the verb.",
+        action_text("weak_sentence_starter"),
         formulaic_filler_opener,
     ),
     StructureRule(
         "lazy_extreme",
         _LAZY_EXTREME_RE,
         "An absolute stands in for a specific claim",
-        "Name the actual scope or number.",
+        action_text("lazy_extreme"),
     ),
 )
 STRUCTURE_RULES: tuple[StructureRule, ...] = STRUCTURE_CANDIDATES
 
 
+def _literal_on(candidate: str, rule: StructureRule) -> LiteralCheck | None:
+    return None if rule.literal is None else _literal_reading(candidate, rule.literal)
+
+
 def _line_findings(path: str, line_number: int, line: str) -> list[FindingDict]:
     findings: list[FindingDict] = []
     candidate = phrase_text(mask_quoted(line))
+    code_as_words = phrase_text(mask_quoted(replace_inline_code(line, _code_as_word)))
     for rule in STRUCTURE_RULES:
-        found = next(phrase_family_matches((rule.pattern,), candidate, rule.literal), None)
+        literal = _literal_on(candidate, rule)
+        found = next(phrase_family_matches((rule.pattern,), code_as_words, literal), None)
         if found:
             findings.append(cast(FindingDict, finding_row(
                 "english", rule.name, line_number, rule.detail + " in " + path,

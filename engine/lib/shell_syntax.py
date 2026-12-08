@@ -45,6 +45,10 @@ WRAPPER_VALUE_FLAGS: dict[str, frozenset[str]] = {
     "exec": frozenset({"-a"}),
 }
 ENV_SPLIT_STRING_FLAGS = frozenset({"-S", "--split-string"})
+CHDIR_FLAGS: dict[str, frozenset[str]] = {
+    "env": frozenset({"-C", "--chdir"}), "sudo": frozenset({"-D", "--chdir"}),
+}
+SHORT_FLAG_LENGTH = 2
 INTERPRETER_CODE_FLAGS: dict[str, frozenset[str]] = {
     "python": frozenset({"-c"}), "python3": frozenset({"-c"}), "python2": frozenset({"-c"}),
     "node": frozenset({"-e", "--eval", "-p", "--print"}), "nodejs": frozenset({"-e", "--eval", "-p", "--print"}),
@@ -76,6 +80,19 @@ class PythonProgram(NamedTuple):
     kind: str
     target: str | None
     arguments: tuple[str, ...]
+
+
+class _WrapperOption(NamedTuple):
+    directory: str | None
+    is_chdir: bool
+    width: int
+
+
+class _OptionScan(NamedTuple):
+    segment: list[str]
+    position: int
+    chdir_flags: frozenset[str]
+    value_flags: frozenset[str]
 
 
 def _command_word_index(segment: list[str]) -> int:
@@ -175,6 +192,62 @@ def _wrapper_consumes_value(bare: str, value_flags: frozenset[str]) -> bool:
     value_letters = {flag[1] for flag in value_flags if len(flag) == 2}
     positions = [position for position, letter in enumerate(bare[1:], 1) if letter in value_letters]
     return bool(positions) and positions[0] == len(bare) - 1
+
+
+def wrapper_directories(segment: list[str]) -> list[str | None]:
+    end = _payload_command_index(segment)
+    wrapper = ""
+    directories: list[str | None] = []
+    index = 0
+    while index < end:
+        name = _basename(segment[index])
+        if name in WRAPPER_COMMANDS:
+            wrapper, index = name, index + 1
+            continue
+        chdir_flags = CHDIR_FLAGS.get(wrapper, frozenset())
+        value_flags = WRAPPER_VALUE_FLAGS.get(wrapper, frozenset())
+        option = _wrapper_option(_OptionScan(segment, index, chdir_flags, value_flags))
+        if option.is_chdir:
+            directories.append(option.directory)
+        index += option.width
+    return directories
+
+
+def _wrapper_option(scan: _OptionScan) -> _WrapperOption:
+    bare = _bare(scan.segment[scan.position])
+    if not bare.startswith("-") or bare in {"-", "--"}:
+        return _WrapperOption(None, is_chdir=False, width=1)
+    return _long_wrapper_option(scan) if bare.startswith("--") else _short_wrapper_option(scan)
+
+
+def _long_wrapper_option(scan: _OptionScan) -> _WrapperOption:
+    raw = scan.segment[scan.position]
+    name, separator, _ = _bare(raw).partition("=")
+    if separator:
+        attached = raw[len(name) + 1:] if raw.startswith(name + separator) else None
+        return _WrapperOption(attached, name in scan.chdir_flags, 1)
+    consumes = name in scan.value_flags
+    return _WrapperOption(_following_word(scan), name in scan.chdir_flags, 2 if consumes else 1)
+
+
+def _short_wrapper_option(scan: _OptionScan) -> _WrapperOption:
+    raw = scan.segment[scan.position]
+    bare = _bare(raw)
+    value_letters = {flag[1] for flag in scan.value_flags if len(flag) == SHORT_FLAG_LENGTH}
+    letters = enumerate(bare[1:], 1)
+    position = next((place for place, letter in letters if letter in value_letters), None)
+    if position is None:
+        return _WrapperOption(None, is_chdir=False, width=1)
+    is_chdir = "-" + bare[position] in scan.chdir_flags
+    if position == len(bare) - 1:
+        return _WrapperOption(_following_word(scan), is_chdir, 2)
+    attached = raw[position + 1:] if raw.startswith(bare[:position + 1]) else None
+    return _WrapperOption(attached, is_chdir, 1)
+
+
+def _following_word(scan: _OptionScan) -> str | None:
+    following = scan.position + 1
+    return scan.segment[following] if following < len(scan.segment) else None
 
 
 def _interpreter_code_flags(name: str) -> frozenset[str] | None:
@@ -337,7 +410,8 @@ def _comparison_end(command: str, start: int, leads: bool) -> int:
 
 
 def _comparison_words(command: str) -> str:
-    if not any(c in command for c in "<>") or not any(c in command for c in ("((", "[[")):
+    compares = any(mark in command for mark in "<>")
+    if not compares or not any(mark in command for mark in ("((", "[[")):
         return command
     parts = []
     end = 0

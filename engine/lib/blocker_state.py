@@ -8,6 +8,8 @@ from pathlib import Path
 from typing import Callable, NamedTuple
 
 from . import (
+    catalog_de,
+    finding_output,
     imported_baseline,
     not_checked,
     own_writes,
@@ -19,7 +21,13 @@ from . import (
 )
 
 KEY = "unresolved_blockers"
-REPORT_LINE_RE = re.compile(r"\nFull report: .*?(?=\n|$)")
+REPORT_LABELS = (
+    re.escape(finding_output.FULL_REPORT),
+    rf"\d+ (?:{'|'.join(map(re.escape, finding_output.MORE_FINDINGS))})",
+    re.escape(catalog_de.FULL_REPORT),
+    rf"\d+ (?:{'|'.join(map(re.escape, catalog_de.MORE_FINDINGS))})",
+)
+REPORT_LINE_RE = re.compile(rf"\n(?:{'|'.join(REPORT_LABELS)}): (?P<report>.*?)(?=\n|$)")
 SHA256_HEX_RE = re.compile(r"[0-9a-f]{64}")
 RECORD_ERROR_KEY = "<record-error>"
 BATCH_KEY = "<batch>"
@@ -154,9 +162,24 @@ def set_pending(scope: BlockerScope | str, *values: object) -> None:
     def mutate(bucket: dict) -> dict:
         pending, _paths, _revision = _normalized_bucket(bucket)
         pending[path or "<turn>"] = REPORT_LINE_RE.sub("", reason)
-        return _marked({**bucket, "pending": pending}, [path or "<turn>"])
+        held = _with_held_reports({**bucket, "pending": pending}, {path or "<turn>": reason})
+        return _marked(held, [path or "<turn>"])
 
     _update(scope, mutate)
+
+
+def _with_held_reports(bucket: dict, reasons: dict[str, str]) -> dict:
+    pending = _normalized_bucket(bucket)[0]
+    stored = bucket.get(session_state.HELD_REPORTS_KEY)
+    kept = {
+        key: reports for key, reports in stored.items()
+        if key in pending and key not in reasons and _is_string_list(reports)
+    } if isinstance(stored, dict) else {}
+    fresh = {
+        key: reports for key, reason in reasons.items()
+        if (reports := [line["report"] for line in REPORT_LINE_RE.finditer(reason)])
+    }
+    return {**bucket, session_state.HELD_REPORTS_KEY: {**kept, **fresh}}
 
 
 def clear_pending(scope: BlockerScope | str, *values: object) -> None:
@@ -224,8 +247,9 @@ def apply_paths(scope: BlockerScope, paths: list[str], pending: dict[str, str | 
                 current.pop(key or "<turn>", None)
             else:
                 current[key or "<turn>"] = REPORT_LINE_RE.sub("", reason)
-        keys = [*paths, *(key or "<turn>" for key, reason in pending.items() if reason is not None)]
-        return _pruned(_capped(_marked(bucket, keys), current, _joined(existing, paths)))
+        reasons = {key or "<turn>": reason for key, reason in pending.items() if reason is not None}
+        capped = _capped(_marked(bucket, [*paths, *reasons]), current, _joined(existing, paths))
+        return _pruned(_with_held_reports(capped, reasons))
 
     _update(scope, mutate)
 
@@ -459,8 +483,9 @@ def scan_state(scope: BlockerScope, reported: Reporter | None = None) -> ScanSta
     bucket = _scan_bucket(scope, reported)
     pending, paths, revision = _normalized_bucket(bucket)
     cursor = bucket.get("scan_cursor")
-    at = paths.index(cursor) if cursor in paths else 0
-    return ScanState(pending, paths[at:] + paths[:at], revision, scan_cache.rows(bucket.get("scan_findings")),
+    rotation_start = paths.index(cursor) if cursor in paths else 0
+    rotated = paths[rotation_start:] + paths[:rotation_start]
+    return ScanState(pending, rotated, revision, scan_cache.rows(bucket.get("scan_findings")),
                      scan_cache.stamps(bucket.get("scan_stamps")), bucket["scan_pause"] if _is_string_list(bucket.get("scan_pause")) else [])
 
 

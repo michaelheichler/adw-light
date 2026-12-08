@@ -1,4 +1,6 @@
 import re
+from collections.abc import Iterator
+from typing import NamedTuple
 
 
 QUOTED_PROSE_RE = re.compile(
@@ -37,16 +39,80 @@ def mask_quoted(text: str) -> str:
     return QUOTED_PROSE_RE.sub(_blank_quoted_inside, text)
 
 
-TABLE_SOURCE_CELL = re.compile(r"(?:`+[^`]+`+|(?:[\w.~/-]*/[\w./-]+|[\w.-]+:\d+)(?::\d+)?)")
-CELL_TOKEN = re.compile(r"(`+).*?\1|\\.|\|")
+CODE_CELL = r"`+[^`]+`+"
+PATH_CELL = r"(?>[\w.~/-]*/[\w./-]+)"
+LOCATION_CELL = r"[\w.-]+:\d+"
+TABLE_SOURCE_CELL = re.compile(rf"(?:{CODE_CELL}|(?:{PATH_CELL}|{LOCATION_CELL})(?::\d+)?)")
+BACKTICK = "`"
+CELL_SEPARATOR = "|"
+ESCAPE = "\\"
+UNESCAPABLE = ("", "\n")
+BACKTICK_RUN_RE = re.compile(r"`+")
+CELL_SPECIAL_RE = re.compile(r"[`\\|]")
 
 
-def table_cells(line: str):
+class BacktickRuns(NamedTuple):
+    starts: tuple[int, ...]
+    ends: tuple[int, ...]
+    longest_later: tuple[int, ...]
+
+
+def backtick_runs(line: str) -> BacktickRuns:
+    spans = [found.span() for found in BACKTICK_RUN_RE.finditer(line)]
+    longest_later: list[int] = []
+    longest = 0
+    for start, end in reversed(spans):
+        longest_later.append(longest)
+        longest = max(longest, end - start)
+    starts = tuple(start for start, _end in spans)
+    ends = tuple(end for _start, end in spans)
+    return BacktickRuns(starts, ends, tuple(reversed(longest_later)))
+
+
+def _run_holding(runs: BacktickRuns, run_index: int, cursor: int) -> int:
+    while runs.ends[run_index] <= cursor:
+        run_index += 1
+    return run_index
+
+
+def _code_span_end(runs: BacktickRuns, run_index: int, cursor: int) -> int:
+    remaining = runs.ends[run_index] - cursor
+    width = max(min(remaining, runs.longest_later[run_index]), remaining // 2)
+    if width == 0:
+        return cursor + 1
+    if 2 * width <= remaining:
+        return cursor + 2 * width
+    later = range(run_index + 1, len(runs.starts))
+    closer = next(index for index in later if runs.ends[index] - runs.starts[index] >= width)
+    return runs.starts[closer] + width
+
+
+def _plain_width(line: str, cursor: int) -> int:
+    is_escape = line[cursor] == ESCAPE and line[cursor + 1:cursor + 2] not in UNESCAPABLE
+    return 2 if is_escape else 1
+
+
+def cell_separators(line: str) -> Iterator[int]:
+    runs = backtick_runs(line)
+    run_index = 0
+    special = CELL_SPECIAL_RE.search(line)
+    while special is not None:
+        cursor = special.start()
+        if line[cursor] == CELL_SEPARATOR:
+            yield cursor
+        if line[cursor] == BACKTICK:
+            run_index = _run_holding(runs, run_index, cursor)
+            cursor = _code_span_end(runs, run_index, cursor)
+        else:
+            cursor += _plain_width(line, cursor)
+        special = CELL_SPECIAL_RE.search(line, cursor)
+
+
+def table_cells(line: str) -> Iterator[str]:
     start = 0
-    for token in CELL_TOKEN.finditer(line):
-        if token[0] == "|":
-            yield line[start:token.start()].strip()
-            start = token.end()
+    for separator in cell_separators(line):
+        yield line[start:separator].strip()
+        start = separator + 1
     yield line[start:].strip()
 
 
@@ -57,8 +123,9 @@ def reply_location(row: dict, numbers: list[int]) -> dict:
     return mapped
 
 
-def reply_lines(blocks):
-    lines, numbers = [], []
+def reply_lines(blocks) -> tuple[str, list[int]]:
+    lines: list[str] = []
+    numbers: list[int] = []
     in_table = False
     for block in blocks:
         line = block.content

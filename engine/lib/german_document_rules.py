@@ -3,11 +3,13 @@ from __future__ import annotations
 import re
 
 try:
+    from .catalog_actions import action_text
     from .findings import finding_row
     from .findings import spanning
     from .german_readability import sentences, words
     from .prose_language import ParagraphLanguage
 except ImportError:
+    from catalog_actions import action_text
     from findings import finding_row
     from findings import spanning
     from german_readability import sentences, words
@@ -39,7 +41,7 @@ def _gleichfoermiger_rhythmus_rows(path: str, paragraphs: list[ParagraphLanguage
     return [spanning(finding_row(
         FAMILY, "de_uniform_rhythm", paragraphs[0].line,
         "Sentence lengths stay uniform across the German text in " + path,
-        paragraphs[0].text, "Vary the sentence lengths across the document.",
+        paragraphs[0].text, action_text("de_uniform_rhythm"),
     ), paragraphs[-1].end_line)]
 
 
@@ -52,7 +54,7 @@ def _isometrisches_dokument_rows(path: str, paragraphs: list[ParagraphLanguage])
     return [spanning(finding_row(
         FAMILY, "de_uniform_paragraphs", paragraphs[0].line,
         "Every German paragraph holds close to the same length in " + path,
-        paragraphs[0].text, "Let some paragraphs run shorter or longer than the rest.",
+        paragraphs[0].text, action_text("de_uniform_paragraphs"),
     ), paragraphs[-1].end_line)]
 
 
@@ -68,7 +70,7 @@ def _mechanische_konjunktionen_rows(path: str, paragraph: ParagraphLanguage) -> 
     return [spanning(finding_row(
         FAMILY, "de_repeated_connector", paragraph.line,
         "Paragraph opens more than one sentence on a stock connector in " + path,
-        paragraph.text, "Open at most one sentence in the paragraph with a connector like außerdem.",
+        paragraph.text, action_text("de_repeated_connector"),
     ), paragraph.end_line)]
 
 

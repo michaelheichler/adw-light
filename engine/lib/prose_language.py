@@ -6,9 +6,9 @@ from dataclasses import dataclass
 from typing import NamedTuple
 
 try:
-    from .markup import FencePolicy, markdown_lines
+    from .markup import FencePolicy, markdown_lines, replace_inline_code
 except ImportError:
-    from markup import FencePolicy, markdown_lines
+    from markup import FencePolicy, markdown_lines, replace_inline_code
 
 ENGLISH = "en"
 GERMAN = "de"
@@ -31,7 +31,7 @@ nicht noch nur ob oder ohne sehr sich sie sind sowie über und uns unter vom von
 wie wir wird wurde wurden zu zum zur zwischen
 """.split())
 
-INLINE_CODE_RE = re.compile(r"`[^`\n]*`")
+CODE_GAP = " "
 URL_RE = re.compile(r"\b(?:https?://|www\.)\S+", re.IGNORECASE)
 PATH_RE = re.compile(r"(?<!\S)\S*[/\\]\S*|\b[\w-]+\.[a-z0-9]{1,5}\b")
 WORD_RE = re.compile(r"[^\W\d_]+(?:'[^\W\d_]+)?")
@@ -66,8 +66,13 @@ class ParagraphLanguage:
         return first, last if last > first else None
 
 
+def _code_gap(_code: str) -> str:
+    return CODE_GAP
+
+
 def countable_text(text: str) -> str:
-    for pattern in (INLINE_CODE_RE, URL_RE, PATH_RE):
+    text = "\n".join(replace_inline_code(line, _code_gap) for line in text.split("\n"))
+    for pattern in (URL_RE, PATH_RE):
         text = pattern.sub(" ", text)
     return text
 

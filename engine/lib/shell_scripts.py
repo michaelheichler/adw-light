@@ -2,32 +2,50 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from collections.abc import Iterator
 from pathlib import Path
 from typing import NamedTuple
-
-from lib.opaque_write import _bare_interpreter_name
-from lib.shell_expansion import Expansions
-from lib.shell_parse import _bare, _basename, _command_word_index, line_segments, write_paths
-from lib.write_targets import _without_redirects, mutation_targets, unknown_targets
 
 try:
     from .captured_output import _pristine
     from .commit_inputs import _shell_args
+    from .opaque_write import _bare_interpreter_name
     from .script_directory import resolve_literal_directories
     from .script_files import script_text
-    from .shell_parse import command_expansions, interpreter_invocation
+    from .shell_expansion import Expansions
+    from .shell_parse import (
+        _bare,
+        _basename,
+        _command_word_index,
+        command_expansions,
+        interpreter_invocation,
+        line_segments,
+        write_paths,
+    )
     from .shell_self_protection import _segment_cwds
     from .shell_syntax import _payload_command_index
     from .shell_text import shell_tokens
+    from .write_targets import _without_redirects, mutation_targets, unknown_targets
 except ImportError:
     from captured_output import _pristine
-    from commit_inputs import _shell_args
-    from script_directory import resolve_literal_directories
-    from script_files import script_text
-    from shell_parse import command_expansions, interpreter_invocation
+    from lib.commit_inputs import _shell_args
+    from lib.script_directory import resolve_literal_directories
+    from lib.script_files import script_text
+    from opaque_write import _bare_interpreter_name
+    from shell_expansion import Expansions
+    from shell_parse import (
+        _bare,
+        _basename,
+        _command_word_index,
+        command_expansions,
+        interpreter_invocation,
+        line_segments,
+        write_paths,
+    )
     from shell_self_protection import _segment_cwds
     from shell_syntax import _payload_command_index
     from shell_text import shell_tokens
+    from write_targets import _without_redirects, mutation_targets, unknown_targets
 
 AWK_NAMES = frozenset({"awk", "gawk", "mawk", "nawk"})
 AWK_VALUE_FLAGS = frozenset({"-f", "-v", "-F", "-i", "-l", "-E", "--file", "--assign", "--field-separator", "--include", "--load"})
@@ -37,6 +55,7 @@ AWK_RUN_RE = re.compile(r"\bsystem\s*\(|\|\s*getline|\|&")
 AWK_OUTPUT_RE = re.compile(r"\b(?:print|printf)\b[^;{}\n]*?(>>?|\|)\s*(\"\d+\"|[^\s;{}]*)")
 AWK_STANDARD_STREAMS = frozenset({'"/dev/stdout"', '"/dev/stderr"'})
 HERESTRING = "<<<"
+WILDCARDS = frozenset("*?[")
 EXISTENCE_TEST_RE = r"""(?:\[\[?\s+-[efrsx]\s+{quoted}\s+\]\]?|\btest\s+-[efrsx]\s+{quoted}(?=[\s;&)]|$))"""
 GUARD_LEAD = r"(?:^|[;\n&|(]|\bthen\b|\bdo\b)\s*"
 GUARDED_CALL = r"(?:\w+=\S*\s+)*{name}\s(?:[^;&|\n]*\s)?{quoted}(?=[\s;&|)]|$)"
@@ -98,7 +117,7 @@ def awk_writes(command: str, expansions: Expansions) -> bool:
     return False
 
 
-def changed_script_inputs(command: str, cwd: Path):
+def changed_script_inputs(command: str, cwd: Path) -> Iterator[tuple[str, Path]]:
     expansions = command_expansions(command, cwd)
     for segment, directory in _segment_cwds(command, cwd, None):
         index = _payload_command_index(segment)
@@ -116,7 +135,7 @@ def changed_script_inputs(command: str, cwd: Path):
             continue
         value = expansions.path(resolve_literal_directories(word, command))
         path = (directory / value).resolve() if value else None
-        if path is not None and not any(c in str(path) for c in "*?[") and _pristine(path, directory):
+        if path is not None and not WILDCARDS & set(str(path)) and _pristine(path, directory):
             continue
         if path is not None and not path.exists() and _guarded(command, name, _bare(word)) and not _may_write(command, path, directory):
             continue

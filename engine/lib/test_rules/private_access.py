@@ -7,19 +7,21 @@ import re
 import tokenize
 
 try:
+    from ..catalog_actions import action_text
     from . import Hit, Rule, RuleSet, module_scopes, module_tree
 except ImportError:
+    from catalog_actions import action_text
     from test_rules import Hit, Rule, RuleSet, module_scopes, module_tree
 
 METHODS_RULE = Rule(
     "exposing_private_methods_for_testing",
     "Calls a private method or patches a private name directly",
-    "Call the public method that exercises this path instead.",
+    action_text("exposing_private_methods_for_testing"),
 )
 STATE_RULE = Rule(
     "exposing_private_state_for_testing",
     "Reads or writes a private attribute directly",
-    "Assert on the public result the call already returns.",
+    action_text("exposing_private_state_for_testing"),
 )
 
 _NAMEDTUPLE_NAMES = frozenset({"_replace", "_asdict", "_make", "_fields", "_field_defaults"})

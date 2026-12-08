@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from lib.baseline import split_against
+from lib.catalog_actions import notice_template, notice_text
 from lib.commit_command import GitCall, UnreadableCommit, bash_command, git_calls
 from lib import payloads, shell_snapshot
 from lib.commit_index_source import INDEX_WRITERS, commit_blobs, commit_reads_worktree, index_blobs, staged_additions
@@ -41,18 +42,11 @@ TRAILER_PREFIX_RE = re.compile(
     r"^(?P<prefix>(?:BREAKING CHANGE|[^\s:]+)[ \t]*:[ \t]*)"
 )
 
-COMMIT_REFUSED = "agent-discipline-watcher blocked this commit rather than letting it through. Cause: "
-STAGE_SEPARATELY = (
-    "The commit gate scans the index before this command runs, so it cannot judge content the same command stages "
-    "or reads from the worktree. Stage in its own tool call, then commit without paths, -a, -i, -o, or -p."
-)
-EDITOR_MESSAGE = (
-    "The commit message comes from an editor the commit gate cannot read; use -m or --file."
-)
+COMMIT_REFUSED = notice_text("commit_refused")
+STAGE_SEPARATELY = notice_text("commit_stage_separately")
+EDITOR_MESSAGE = notice_text("commit_editor_message")
 _MESSAGE_SOURCE_PREFIXES = ("--amend", "--fixup", "--squash", "--reuse-message", "-C")
-UNREAD_INDEX = (
-    "The commit gate could not read the index of {repo}, which lies outside the current project."
-)
+UNREAD_INDEX = notice_template("commit_unread_index")
 
 @dataclass(frozen=True, slots=True)
 class _CommitRunContext:
@@ -134,40 +128,73 @@ def _gate(context: _CommitRunContext, turn_id: str, commit_cwds: list[GitCall]) 
     started = time.monotonic()
     cwd = _payload_cwd(context.payload)
     outer_cfg = effective_config(context.config, cwd)
-    messages, covered = {}, {}
-    for i, call in enumerate(commit_cwds):
-        if call.verb != "commit":
-            continue
-        covered[i] = call.new_folder or _covered(context.payload, call.repo() or call.cwd, named=call.parent_repo is not None)
-        try:
-            messages[i] = _call_message(call)
-        except UnreadableCommit as exc:
-            if not covered[i]:
-                return _unread(context, str(exc))
-            messages[i] = None
-        else:
-            if messages[i] is None and _is_editor_message_commit(call):
-                _record_unread(context, EDITOR_MESSAGE)
+    collected = _commit_messages(context, commit_cwds)
+    if collected.failure is not None:
+        return _unread(context, str(collected.failure))
     try:
         repo_scans = _repo_findings_by_repo(
-            commit_cwds, context.config, _session_start(context), covered,
+            commit_cwds, context.config, _session_start(context), collected.covered,
         )
     except UnreadableCommit as exc:
         return _unread(context, str(exc))
     if repo_scans.unread:
         _record_unread(context, repo_scans.unread)
-    repo_rows = repo_scans.rows
-    message_findings = [row for text in messages.values() for row in _scan_message(text, outer_cfg)]
-    stamp = _RecordStamp(
+    message_findings = [
+        row for text in collected.texts.values() for row in _scan_message(text, outer_cfg)
+    ]
+    stamp = _record_stamp(context, turn_id, started)
+    return _verdict(_CommitScan(repo_scans.rows, message_findings, outer_cfg), stamp)
+
+
+class _MessageRead(NamedTuple):
+    text: str | None
+    failure: UnreadableCommit | None = None
+
+
+class _CommitMessages(NamedTuple):
+    texts: dict[int, str | None]
+    covered: dict[int, bool]
+    failure: UnreadableCommit | None = None
+
+
+def _read_message(call: GitCall) -> _MessageRead:
+    try:
+        return _MessageRead(_call_message(call))
+    except UnreadableCommit as exc:
+        return _MessageRead(None, exc)
+
+
+def _commit_messages(context: _CommitRunContext, calls: list[GitCall]) -> _CommitMessages:
+    texts: dict[int, str | None] = {}
+    covered: dict[int, bool] = {}
+    for index, call in enumerate(calls):
+        if call.verb != "commit":
+            continue
+        covered[index] = call.new_folder or _covered(
+            context.payload, call.repo() or call.cwd, named=call.parent_repo is not None,
+        )
+        read = _read_message(call)
+        if read.failure is not None and not covered[index]:
+            return _CommitMessages(texts, covered, read.failure)
+        texts[index] = read.text
+        if read.failure is None and read.text is None and _is_editor_message_commit(call):
+            _record_unread(context, EDITOR_MESSAGE)
+    return _CommitMessages(texts, covered)
+
+
+def _record_stamp(context: _CommitRunContext, turn_id: str, started: float) -> _RecordStamp:
+    return _RecordStamp(
         session_id=str(context.payload.get("session_id") or ""),
         tool_use_id=str(context.payload.get("tool_use_id") or ""),
         turn_id=turn_id,
         duration_ms=int((time.monotonic() - started) * 1000),
         ledger_root=context.roots.ledger,
     )
-    scan = _CommitScan(repo_rows, message_findings, outer_cfg)
+
+
+def _verdict(scan: _CommitScan, stamp: _RecordStamp) -> dict:
     decisions = _record_all(scan, stamp)
-    kind, message = verdict_message(decisions, outer_cfg) if decisions else ("release", "")
+    kind, message = verdict_message(decisions, scan.outer_config) if decisions else ("release", "")
     if kind == "block":
         return deny(message)
     notice = _inherited_notice(scan)
@@ -379,18 +406,18 @@ def _file_message(value: str, cwd: Path | None, stdin: str | None) -> str:
     if name == "-" and stdin is not None:
         return stdin
     if not name or name == "-":
-        raise UnreadableCommit("commit message stdin is unavailable; use -m or a readable --file")
+        raise UnreadableCommit(notice_text("commit_message_stdin"))
     base = cwd or Path.cwd()
     path = anchored(name, base)
     literal = base / name
     if literal != path and literal.exists():
-        raise UnreadableCommit("commit message path has both literal and expanded home targets; use an absolute path")
+        raise UnreadableCommit(notice_text("commit_message_ambiguous_home"))
     if not base.is_dir():
         path = path.parent.resolve() / path.name
     try:
         return read_regular_text(path)
     except (OSError, UnicodeDecodeError) as exc:
-        raise UnreadableCommit(f"commit message file cannot be read: {path}") from exc
+        raise UnreadableCommit(notice_text("commit_message_file_unread", path=path)) from exc
 
 
 def _message_file_at(tokens: list[str], cursor: int) -> tuple[str | None, int]:
@@ -404,7 +431,7 @@ def _message_file_at(tokens: list[str], cursor: int) -> tuple[str | None, int]:
         return inline, cursor + 1
     if token == "--file" or bundled:
         if cursor + 1 >= len(tokens):
-            raise UnreadableCommit("commit message file is missing")
+            raise UnreadableCommit(notice_text("commit_message_file_missing"))
         return tokens[cursor + 1], cursor + 2
     return None, cursor + 1
 
@@ -417,7 +444,7 @@ def _message_value_at(tokens: list[str], cursor: int, cwd: Path | None = None, s
         if literal_only:
             return None, next_cursor
         if is_dynamic(file_name):
-            raise UnreadableCommit("Unresolved commit message file.")
+            raise UnreadableCommit(notice_text("commit_message_file_unresolved"))
         return _file_message(file_name, cwd, stdin), next_cursor
     if token in {"-m", "--message"} or _is_message_bundle(token):
         next_cursor = cursor + 2
@@ -445,13 +472,18 @@ def _message_values(tokens: list[str], cwd: Path | None = None, stdin: str | Non
             continue
         previous = cursor
         value, cursor = _message_value_at(tokens, cursor, cwd, stdin, literal_only=literal_only)
-        if value is not None:
-            if is_dynamic(value) and not _message_file_at(tokens, previous)[0]:
-                if literal_only:
-                    continue
-                raise UnreadableCommit("Unresolved commit message.")
-            values.append(value)
+        checked = None if value is None else _checked_message(value, tokens, previous, literal_only=literal_only)
+        if checked is not None:
+            values.append(checked)
     return values
+
+
+def _checked_message(value: str, tokens: list[str], start: int, *, literal_only: bool) -> str | None:
+    if not is_dynamic(value) or _message_file_at(tokens, start)[0]:
+        return value
+    if literal_only:
+        return None
+    raise UnreadableCommit(notice_text("commit_message_unresolved"))
 
 
 _BOOLEAN_BUNDLE_CHARS = frozenset("ainqvoes")

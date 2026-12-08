@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from lib import fixture_prose, git_facts, imported_baseline, language_layer, payloads, tests_policy, wording_debt
+from lib.catalog_actions import notice_template
 from lib.binary_content import is_binary_content, is_marked_binary
 from lib.baseline import (
     LENGTH_RULES, baseline_mode, carried_prose_runs, colon_ownership, partition, split_committed,
@@ -29,10 +30,7 @@ from lib.temp_scope import outside_project_temp
 from lib.write_shape import WriteConfig, grouped_write_rows, write_config
 
 PATCH_FILE = re.compile(r"^\*\*\*\s+(?:Add|Update|Delete)\s+File:\s+(.+)$", re.MULTILINE)
-SPECIAL_TARGET = (
-    "Write target {path} is a named pipe, device, or socket, so the text reaches a reader that no scan sees. "
-    "Write to a regular file instead."
-)
+SPECIAL_TARGET = notice_template("special_target")
 
 
 def _tool_input(payload: dict) -> dict:

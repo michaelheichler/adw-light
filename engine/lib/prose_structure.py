@@ -10,35 +10,41 @@ from statistics import fmean, pstdev
 from typing import NamedTuple
 
 try:
+    from . import parataxis_lexicon as boundaries
+    from .catalog_actions import action_text
     from .findings import finding_row, spanning
     from .markup import (
         _strip_english_hidden,
         _strip_inline_code,
         markdown_lines,
     )
-    from .parataxis_lexicon import ABBREVIATIONS
     from .prose_mask import is_tag_markup
     from .scan_input import int_setting as _int_setting
     from .triad_items import ListRun, forced_triad
 except ImportError:
+    import parataxis_lexicon
+    from catalog_actions import action_text
     from findings import finding_row, spanning
     from markup import (
         _strip_english_hidden,
         _strip_inline_code,
         markdown_lines,
     )
-    from parataxis_lexicon import ABBREVIATIONS
     from prose_mask import is_tag_markup
     from scan_input import int_setting as _int_setting
     from triad_items import ListRun, forced_triad
 
+    boundaries = parataxis_lexicon
+
 LIST_ITEM_RE = re.compile(r"^\s*(?:[-+*]|\d+[.)])\s+")
 CODE_START = r"`|[a-z_][a-z0-9]*(?:_[a-z0-9_]*|(?:\.[a-z_]\w*)+(?![\w.]))"
 PATH_START = r"(?:(?:\.{1,2}|tools|src|tests|engine|docs)/[\w.-]+|(?:[\w.-]+/)+[\w.-]+\.[A-Za-z0-9]{1,4}(?![\w-]))"
-SENTENCE_BREAK_RE = re.compile(rf"(?:(?<=[.!?])|(?<=[.!?][\"'”’“]))\s+(?=[\"'“‘„]?[A-Z]|{CODE_START}|{PATH_START})")
-ENGLISH_ABBREVIATIONS = ABBREVIATIONS | {"al", "approx", "cf", "e.g", "etc", "i.e", "incl", "viz"}
-GERMAN_ABBREVIATIONS = {"usw", "abs", "bzw", "vgl", "ggf", "ca", "z.b", "u.a"}
-DOTTED_ABBREVIATION_RE = re.compile(r"(?:[a-z]\.)+[a-z]")
+SENTENCE_BREAK_RE = re.compile(
+    rf"{boundaries.SENTENCE_END}\s+"
+    rf"(?={boundaries.OPENING_QUOTE}?[A-Z]|{CODE_START}|{PATH_START})|{boundaries.DIGIT_BREAK}"
+)
+PATH_LINE_RE = re.compile(rf"~?/?(?:{PATH_START})")
+ABBREVIATION_TAIL_WIDTH = 64
 WORD_RE = re.compile(r"\b\w+(?:[-']\w+)*\b")
 THREE_ITEM_RE = re.compile(
     r"\b(?:[a-z]+\s+){0,2}[a-z]+,\s+(?!(?:which|we|i|it|they|he|she|because)\b)"
@@ -91,9 +97,11 @@ def _markdown_prose_lines(text: str) -> tuple[tuple[int, str], ...]:
 
 
 def _paragraphs(lines) -> Iterator[list[tuple[int, str]]]:
+    prose_lines = list(lines)
+    listing = _path_listing_indexes(prose_lines)
     paragraph = []
-    for number, line in lines:
-        if line.strip() and not LIST_ITEM_RE.match(line):
+    for index, (number, line) in enumerate(prose_lines):
+        if line.strip() and not LIST_ITEM_RE.match(line) and index not in listing:
             paragraph.append((number, line.strip()))
             continue
         if paragraph:
@@ -101,6 +109,16 @@ def _paragraphs(lines) -> Iterator[list[tuple[int, str]]]:
             paragraph = []
     if paragraph:
         yield paragraph
+
+
+def _path_listing_indexes(lines: list[ProseLine]) -> set[int]:
+    path_only = [PATH_LINE_RE.fullmatch(line.strip()) is not None for _number, line in lines]
+    padded = [False, *path_only, False]
+    neighbours = zip(padded, padded[1:], padded[2:], strict=False)
+    return {
+        index for index, (before, current, after) in enumerate(neighbours)
+        if current and (before or after)
+    }
 
 
 def _sentences(paragraph) -> Iterator[tuple[int, str]]:
@@ -145,12 +163,17 @@ def _sentence_bounds(prose: str) -> Iterator[tuple[int, int]]:
     start = 0
     spans = _short_code_spans(prose)
     code = next(spans, None)
-    for boundary in SENTENCE_BREAK_RE.finditer(prose):
+    for boundary in boundaries.sentence_breaks(SENTENCE_BREAK_RE, prose):
         while code and code[1] <= boundary.start():
             code = next(spans, None)
         if code and code[0] < boundary.start():
             continue
-        if _ends_with_abbreviation(prose[start:boundary.start()], prose[boundary.end()].isupper()):
+        following = prose[boundary.end()]
+        before = prose[_tail_start(prose, start, boundary.start()):boundary.start()]
+        if boundary["digit"] is None and (
+            _ends_with_abbreviation(before, following)
+            or (following.isupper() and boundaries.has_dotted_suffix(prose, boundary, start))
+        ):
             continue
         yield start, boundary.start()
         start = boundary.end()
@@ -158,12 +181,23 @@ def _sentence_bounds(prose: str) -> Iterator[tuple[int, int]]:
         yield start, len(prose)
 
 
-def _ends_with_abbreviation(text: str, uppercase_start: bool) -> bool:
+def _tail_start(prose: str, start: int, end: int) -> int:
+    tail = max(start, end - ABBREVIATION_TAIL_WIDTH)
+    while tail > start and not prose[tail - 1].isspace():
+        tail -= 1
+    return tail
+
+
+def _ends_with_abbreviation(text: str, following: str) -> bool:
     words = text.split()
     word = words[-1].lower().strip("([\"'").rstrip(".") if words else ""
-    if uppercase_start:
-        return word in GERMAN_ABBREVIATIONS
-    return len(word) == 1 or word in ENGLISH_ABBREVIATIONS | GERMAN_ABBREVIATIONS or bool(DOTTED_ABBREVIATION_RE.fullmatch(word))
+    if following.isupper():
+        return word in boundaries.GERMAN_ABBREVIATIONS
+    return (
+        len(word) == 1
+        or word in boundaries.ENGLISH_ABBREVIATIONS | boundaries.GERMAN_ABBREVIATIONS
+        or bool(boundaries.DOTTED_ABBREVIATION_RE.fullmatch(word))
+    )
 
 
 def _position(offsets: list[tuple[int, int]], start: int) -> tuple[int, int]:
@@ -198,7 +232,7 @@ def _low_variance_rows(path: str, paragraphs: list[Paragraph]) -> list[dict]:
         rows.append(spanning(finding_row(
             "english", "low_sentence_variance", number,
             "Paragraph has uniform sentence lengths in " + path,
-            first_line, "Vary the sentence lengths in this paragraph.",
+            first_line, action_text("low_sentence_variance"),
         ), paragraph[-1][0]))
     return rows
 
@@ -223,7 +257,7 @@ def _uniform_endings_rows(path: str, paragraphs: list[Paragraph]) -> list[dict]:
     return [spanning(finding_row(
         "english", "uniform_paragraph_endings", number,
         "Paragraphs all end on a short sentence in " + path,
-        first_line, "Let some paragraphs end on their long sentence.",
+        first_line, action_text("uniform_paragraph_endings"),
     ), measured[-1][0][-1][0])]
 
 
@@ -231,7 +265,7 @@ def _three_item_finding(path: str, number: int, evidence: str) -> dict:
     return finding_row(
         "english", "three_item_list", number,
         "Passage uses a three-item list in " + path,
-        evidence, "Use two items or vary the structure.",
+        evidence, action_text("three_item_list"),
     )
 
 
@@ -325,7 +359,7 @@ def _oversized_list_rows(path: str, lines, cap: int) -> list[dict]:
         spanning(finding_row(
             "english", "oversized_list", span.start,
             "List exceeds the item cap in " + path,
-            span.first_line, "Split the list into smaller ranked groups.",
+            span.first_line, action_text("oversized_list"),
         ), span.last)
         for span in _list_spans(lines)
         if span.item_count > cap

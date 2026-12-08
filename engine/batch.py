@@ -6,6 +6,7 @@ import time
 from hashlib import sha256
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import cast
 
@@ -17,13 +18,14 @@ from lib.canonical import (
     _is_exact_type,
     _validated_mapping,
 )
+from lib.catalog_actions import action_text, notice_text
 from lib.config import effective_config, payload_hook_config, resolve_outcome
 from lib.findings import Finding
 from lib.hookio import advise, config_failure, read_payload, write_payload
 from lib.reporting import run_with_ledger
 from lib.baseline import strip_committed
 from lib.scanner import read_scannable, scan_all
-from lib.temp_scope import outside_project_temp
+from lib.temp_scope import outside_project_temp, temp_roots
 
 BATCH_EVENT = "PostToolBatch"
 UNDECIDABLE_KEY = blocker_state.BATCH_ERROR_KEY
@@ -37,6 +39,7 @@ StatFingerprint = tuple[int, int, int, int, int]
 
 NormalizedSignature = tuple[str, str, Canonical | None, tuple[str, ...]]
 NormalizedCall = tuple[str, str, Canonical | None, tuple[str, ...], tuple[str, ...]]
+Prove = Callable[[str, Path], frozenset[own_writes.PathKey]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -161,14 +164,28 @@ def _entries_from_calls(
     ]
 
 
-def _redirect_proofs(payload: dict, cwd: Path) -> dict[str, frozenset[own_writes.PathKey]]:
+def _redirect_proofs(
+    payload: dict, cwd: Path, *, prove: Prove = own_writes.program_outputs,
+) -> dict[str, frozenset[own_writes.PathKey]]:
     proofs: dict[str, frozenset[own_writes.PathKey]] = {}
     for call in payloads.tool_calls(payload):
         projected = payloads.record_payload(call)
         call_id = projected["tool_use_id"]
         if call_id and projected["tool_name"].lower() == SHELL_TOOL:
-            proofs[call_id] = own_writes.program_outputs(projected["edit_text"], cwd)
+            proofs[call_id] = prove(projected["edit_text"], cwd)
     return proofs
+
+
+def _agent_text_entries(
+    payload: dict, entries: list[tuple[str, str, Path]], turn: _BatchTurnContext,
+) -> list[tuple[str, str, Path]]:
+    recorded = own_writes.session_written(turn.session_id, turn.config.get("state_root"))
+    written = frozenset(own_writes.path_key(path) for _call_id, _raw_path, path in entries)
+    writer = own_writes.OwnWriter(recorded | written)
+    prove = partial(own_writes.temp_program_outputs, writer=writer)
+    proofs = _redirect_proofs(payload, Path(payloads.cwd(payload) or "."), prove=prove)
+    outputs = _redirected_paths(entries, proofs)
+    return [entry for entry in entries if own_writes.path_key(entry[2]) not in outputs]
 
 
 def _redirected_paths(
@@ -288,10 +305,10 @@ def _duplicate_row(paths: list[str]) -> dict:
         family="code",
         rule="duplicate_file_content",
         line=1,
-        detail="Exact substantive content is duplicated across batch files.",
+        detail="The batch files repeat the same substantive content.",
         force=None,
         snippet=joined[:180],
-        action="Keep one implementation and remove or extract the duplicate.",
+        action=action_text("duplicate_file_content"),
         path=joined,
         severity=None,
         tool_use_id="",
@@ -360,8 +377,10 @@ def _findings_for_calls(
     normalized: _NormalizedCalls,
     entries: list[tuple[str, str, Path]],
     turn: _BatchTurnContext,
+    cwd: Path,
 ) -> list[dict]:
-    findings = _duplicate_file_findings(entries, turn.config)
+    project_entries = _project_entries(entries, cwd, roots=temp_roots())
+    findings = _duplicate_file_findings(project_entries, turn.config)
     if not _complete_unique_ids(normalized, turn):
         return findings
     reported = _reported_entries(normalized, turn) if turn.turn_id else set()
@@ -372,16 +391,6 @@ def _findings_for_calls(
         for finding in _scan_path(path, turn.config):
             findings.append(Finding.from_dict(finding).with_tool_use_id(call_id).to_dict())
     return findings
-
-
-def findings_for_batch(payload: dict, config: dict | None = None, turn_id: str = "") -> list[dict]:
-    payload = _sanitized_payload(payload)
-    cfg = effective_config(config, payloads.cwd(payload) or None)
-    cwd = Path(payloads.cwd(payload) or ".")
-    normalized = _normalized_calls(payload, _authored(payloads.session_id(payload), cfg))
-    entries = _project_entries(_entries_from_calls(normalized.calls, cwd), cwd)
-    turn = _BatchTurnContext(payloads.session_id(payload), turn_id, cfg)
-    return _findings_for_calls(normalized, entries, turn)
 
 
 def _path_batch_scan(
@@ -485,8 +494,9 @@ def _batch_gate(payload: dict, cfg: dict, session_id: str) -> Callable[[str], di
         normalized = _normalized_calls(payload, authored)
         entries = _entries_from_calls(normalized.calls, cwd)
         turn = _BatchTurnContext(session_id, turn_id, cfg)
-        findings = _findings_for_calls(normalized, entries, turn)
-        decisions = [(finding, resolve_outcome(finding, cfg)) for finding in findings]
+        scanned = _agent_text_entries(payload, entries, turn)
+        findings = _findings_for_calls(normalized, scanned, turn, cwd)
+        decisions =[(finding, resolve_outcome(finding, cfg)) for finding in findings]
         duration_ms = int((time.monotonic() - started) * 1000)
         if session_id:
             _record_decisions(
@@ -496,16 +506,24 @@ def _batch_gate(payload: dict, cfg: dict, session_id: str) -> Callable[[str], di
         report_cfg = {**cfg, "session_id": session_id, "turn_id": turn_id}
         kind, reason = reporting.verdict_message(decisions, report_cfg)
         if session_id:
-            scope = blocker_state.BlockerScope(session_id, blocker_state.scope(payload), cfg.get("state_root"))
-            _update_blocker_state(scope, _BatchVerdict(entries, kind, reason))
-            written = [path for _call, _raw, path in entries]
-            redirected = _redirected_paths(entries, _redirect_proofs(payload, cwd))
-            own_writes.note_written(
-                session_id, scope.agent_id, written, cfg.get("state_root"), redirected,
-            )
+            verdict = _BatchVerdict(entries, kind, reason)
+            _update_session_state(_BatchTurnContext(session_id, turn_id, cfg), payload, verdict)
         return _batch_response(kind, reason)
 
     return gate
+
+
+def _update_session_state(turn: _BatchTurnContext, payload: dict, verdict: _BatchVerdict) -> None:
+    cfg = turn.config
+    agent_id = blocker_state.scope(payload)
+    scope = blocker_state.BlockerScope(turn.session_id, agent_id, cfg.get("state_root"))
+    _update_blocker_state(scope, verdict)
+    written = [path for _call, _raw, path in verdict.entries]
+    cwd = Path(payloads.cwd(payload) or ".")
+    redirected = _redirected_paths(verdict.entries, _redirect_proofs(payload, cwd))
+    own_writes.note_written(
+        turn.session_id, scope.agent_id, written, cfg.get("state_root"), redirected,
+    )
 
 
 def _batch_response(kind: str, reason: str) -> dict:
@@ -540,7 +558,7 @@ def _run(payload: dict, config: dict | None) -> dict:
 def cli_response(response: dict) -> dict:
     if response.get("decision") != "block":
         return response
-    return advise(str(response.get("reason") or "PostToolBatch blocked findings"), BATCH_EVENT)
+    return advise(str(response.get("reason") or notice_text("batch_blocked")), BATCH_EVENT)
 
 
 if __name__ == "__main__":

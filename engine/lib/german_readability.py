@@ -5,12 +5,16 @@ from bisect import bisect_right
 from itertools import accumulate
 
 try:
+    from . import parataxis_lexicon as boundaries
     from .german_syllables import count_syllables
 except ImportError:
+    import parataxis_lexicon
     from german_syllables import count_syllables
 
+    boundaries = parataxis_lexicon
+
 WORD_RE = re.compile(r"[A-Za-zÄÖÜäöüß]+")
-SENTENCE_BREAK_RE = re.compile(r"(?<=[.!?])\s+(?=[A-ZÄÖÜ])")
+SENTENCE_BREAK_RE = re.compile(rf"(?<=[.!?])\s+(?=[A-ZÄÖÜ])|{boundaries.DIGIT_BREAK}")
 NONTERMINAL_ABBREVIATION_RE = re.compile(
     r"\b(?:(?:z\.\s*b|d\.\s*h|u\.\s*[aä]|i\.\s*d\.\s*r)\.|"
     r"(?:dr|prof|bzw|ca|vgl|ggf|evtl|inkl|nr|abb|abs|art|kap)\.)", re.IGNORECASE,
@@ -28,7 +32,7 @@ def sentence_spans(text: str) -> list[tuple[int, str]]:
     starts = [low for low, _ in protected]
     ends = [0, *accumulate((high for _, high in protected), max)]
     spans, start = [], 0
-    for found in SENTENCE_BREAK_RE.finditer(text):
+    for found in boundaries.sentence_breaks(SENTENCE_BREAK_RE, text):
         punctuation = found.start() - 1
         if punctuation < ends[bisect_right(starts, punctuation)]:
             continue

@@ -3,7 +3,8 @@ from __future__ import annotations
 import re
 import shlex
 
-from .commit_inputs import PLAIN_COMMIT, Input, UnreadableCommit
+from .catalog_actions import notice_text
+from .commit_inputs import Input, UnreadableCommit
 from .commit_shapes import COMMAND_LEADERS, LiteralWord, Piece, shaped
 from .shell_operators import SEPARATORS
 from .shell_text import (
@@ -26,10 +27,7 @@ HOIST_MARK = "\ue011"
 QUOTE_START_RE = re.compile(r"[\\'\"]|\$\{\w+:\?[\w .,/-]+\}")
 PUNCTUATION_RUN_RE = re.compile(r"[;&|()\n]+")
 SHELL_OPERATOR_RE = re.compile(r"&&|\|\||\|&|[;&|()]|\n")
-UNREADABLE_QUOTING = (
-    "The commit gate cannot read the quoting in this command, so it cannot see what the commit records. "
-    f"{PLAIN_COMMIT}"
-)
+UNREADABLE_QUOTING = notice_text("commit_unreadable_quoting")
 
 
 class _CommitScanner(_Scanner):

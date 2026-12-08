@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Iterator
 from pathlib import Path
 from typing import NamedTuple
 
+from .catalog_actions import notice_text
 from .commit_git_resolution import SHELL_ALIAS, GitCall
 from .commit_inputs import UnreadableCommit
 from .git_port import view
@@ -74,9 +76,34 @@ class CommitSources(NamedTuple):
     paths: list[str]
 
 
+def _long_option_skip(token: str, modes: set[str]) -> int:
+    if token in {"--all", "--include", "--only"}:
+        modes.add({"--all": "a", "--include": "i", "--only": "o"}[token])
+        return 0
+    name, separator, _ = token.partition("=")
+    if name in NEUTRAL_LONG_OPTIONS and (not separator or name in {"--gpg-sign", "--untracked-files"}):
+        return 0
+    if name not in NEUTRAL_VALUE_OPTIONS:
+        raise UnreadableCommit(notice_text("commit_worktree_option", part="options"))
+    return int(not separator)
+
+
+def _short_flags_skip(token: str, modes: set[str]) -> int:
+    for pos, flag in enumerate(token[1:], 2):
+        if flag in "mFtcC":
+            return int(pos == len(token))
+        if flag in ATTACHED_VALUE_SHORT_FLAGS:
+            return 0
+        if flag not in NEUTRAL_SHORT_FLAGS:
+            raise UnreadableCommit(notice_text("commit_worktree_option", part="flags"))
+        if flag in "aio":
+            modes.add(flag)
+    return 0
+
+
 def commit_sources(args: list[str]) -> CommitSources:
-    paths = []
-    modes = set()
+    paths: list[str] = []
+    modes: set[str] = set()
     cursor = 0
     while cursor < len(args):
         token = args[cursor]
@@ -84,30 +111,13 @@ def commit_sources(args: list[str]) -> CommitSources:
         if token == "--":
             paths.extend(args[cursor:])
             break
-        if token in {"--all", "--include", "--only"}:
-            modes.add({"--all": "a", "--include": "i", "--only": "o"}[token])
-        elif token.startswith("--"):
-            name, separator, _ = token.partition("=")
-            if name in NEUTRAL_LONG_OPTIONS and (not separator or name in {"--gpg-sign", "--untracked-files"}):
-                continue
-            if name not in NEUTRAL_VALUE_OPTIONS:
-                raise UnreadableCommit("Cannot resolve the worktree commit options.")
-            cursor += int(not separator)
-        elif token.startswith("-"):
-            for pos, flag in enumerate(token[1:], 2):
-                if flag in "mFtcC":
-                    cursor += int(pos == len(token))
-                    break
-                if flag in ATTACHED_VALUE_SHORT_FLAGS:
-                    break
-                if flag not in NEUTRAL_SHORT_FLAGS:
-                    raise UnreadableCommit("Cannot resolve the worktree commit flags.")
-                if flag in "aio":
-                    modes.add(flag)
-        else:
+        if not token.startswith("-"):
             paths.append(token)
+            continue
+        skip = _long_option_skip if token.startswith("--") else _short_flags_skip
+        cursor += skip(token, modes)
     if len(modes) > 1 or (paths and "a" in modes) or (not paths and modes & {"i", "o"}):
-        raise UnreadableCommit("Cannot resolve the worktree commit paths.")
+        raise UnreadableCommit(notice_text("commit_worktree_option", part="paths"))
     return CommitSources(not paths or "i" in modes, paths)
 
 
@@ -124,26 +134,36 @@ def commit_blobs(repo: Path, call: GitCall, refusal: str, additions: set[str]):
     selected, changes = _selected_worktree(repo, call, sources, refusal)
     if sources.include_index:
         selected.update(additions)
-        staged = set(_staged(repo, call.index_file, refusal)) | {p for p in amended if view().is_tracked(repo, p)}
-        yield from ((p, view().index_bytes(repo, p, call.index_file)) for p in staged - selected)
+        staged = set(_staged(repo, call.index_file, refusal)) | {
+            path for path in amended if view().is_tracked(repo, path)
+        }
+        yield from (
+            (path, view().index_bytes(repo, path, call.index_file)) for path in staged - selected
+        )
     else:
-        for path in amended - selected:
-            raw = view().head_bytes(repo, path)
-            if raw is None:
-                raise UnreadableCommit(refusal)
-            yield path, raw
+        yield from _head_blobs(repo, amended - selected, refusal)
     for path in sorted(selected):
         if changes.get(path) == "D" or (path in additions and not os.path.lexists(repo / path)):
             continue
-        target = repo / path
-        try:
-            if target.is_symlink():
-                yield path, os.fsencode(os.readlink(target))
-            else:
-                with open_regular(target) as handle:
-                    yield path, handle.read()
-        except OSError as exc:
-            raise UnreadableCommit(refusal) from exc
+        yield path, _worktree_bytes(repo / path, refusal)
+
+
+def _head_blobs(repo: Path, paths: set[str], refusal: str) -> Iterator[tuple[str, bytes]]:
+    for path in paths:
+        raw = view().head_bytes(repo, path)
+        if raw is None:
+            raise UnreadableCommit(refusal)
+        yield path, raw
+
+
+def _worktree_bytes(target: Path, refusal: str) -> bytes:
+    try:
+        if target.is_symlink():
+            return os.fsencode(os.readlink(target))
+        with open_regular(target) as handle:
+            return handle.read()
+    except OSError as exc:
+        raise UnreadableCommit(refusal) from exc
 
 
 def _selected_worktree(repo, call, sources, refusal):
@@ -210,7 +230,8 @@ def staged_additions(repo: Path, call: GitCall, previous: list[GitCall], refusal
         if not args:
             raise UnreadableCommit(refusal)
         for spec in args:
-            if not spec or spec.startswith(("-", ":")) or any(c in spec for c in "$`~{}*?[]()\\"):
+            if (not spec or spec.startswith(("-", ":"))
+                    or any(char in spec for char in "$`~{}*?[]()\\")):
                 raise UnreadableCommit(refusal)
             name = os.path.relpath(earlier.cwd.resolve() / spec, repo)
             if name == ".." or name.startswith("../"):

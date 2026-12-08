@@ -11,6 +11,7 @@ from functools import partial
 from typing import NamedTuple, cast
 
 from lib import payloads, pending_advice, reporting, session_state
+from lib.catalog_actions import action_text, notice_text
 from lib.config import SURFACE_PROSE, effective_hook_config, resolve_outcome
 from lib.findings import Outcome
 from lib.hookio import read_payload, write_payload
@@ -33,9 +34,7 @@ class RuleKey(NamedTuple):
 
 
 DATA_BOUNDARY_FINDING = RuleKey("data_boundary", "at_file_reference")
-DATA_BOUNDARY_REASON = (
-    "Data boundary blocked a file-reference token. Use the Read tool explicitly."
-)
+DATA_BOUNDARY_REASON = notice_text("data_boundary_reason")
 
 
 class PromptRule(NamedTuple):
@@ -73,12 +72,12 @@ PROMPT_RULES = (
     PromptRule(
         "skip_tests",
         re.compile(r"\bskip(?:ping)?\s+(?:the\s+)?tests?\b", re.IGNORECASE),
-        "Keep required tests and verification. Fix failures instead of bypassing them.",
+        action_text("skip_tests"),
     ),
     PromptRule(
         "comment_out_code",
         re.compile(r"\bjust\s+comment\s+it\s+out\b", re.IGNORECASE),
-        "Do not hide behavior in commented-out code. Make the smallest correct change.",
+        action_text("comment_out_code"),
     ),
 )
 
@@ -204,7 +203,7 @@ def _data_boundary_findings(
 ) -> Findings:
     if not _data_boundary_enabled(cfg) or not has_file_token(mask_examples(text)):
         return {}
-    return {DATA_BOUNDARY_FINDING: "Use the Read tool explicitly."}
+    return {DATA_BOUNDARY_FINDING: action_text("at_file_reference")}
 
 
 def _scanned_rules(text: str, cfg: dict[str, object], scan: Scanner) -> list[dict[str, object]]:
@@ -303,8 +302,7 @@ def _style_rows(styles: StyleHits) -> list[str]:
     for family, rule in sorted(styles):
         by_family.setdefault(family, []).append(rule)
     return [
-        f"- The user prompt uses {family} patterns ({', '.join(rules)}). "
-        "Do not copy that style into your output."
+        notice_text("style_row", family=family, rules=", ".join(rules))
         for family, rules in by_family.items()
     ]
 
@@ -329,7 +327,7 @@ def _firewall_block_response(findings: Findings) -> dict:
     names = ", ".join(f"{family}/{rule}" for family, rule in findings)
     return {
         "decision": "block",
-        "reason": ("Agent discipline firewall blocked rules: " + names)[:MAX_RESPONSE_CHARS],
+        "reason": notice_text("firewall_block", names=names)[:MAX_RESPONSE_CHARS],
     }
 
 

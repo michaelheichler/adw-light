@@ -124,6 +124,11 @@ class HeredocEvent(NamedTuple):
     group_has_write_target: bool
 
 
+class _LineBodies(NamedTuple):
+    bodies: list[str | None]
+    raw_bodies: list[str]
+
+
 def write_paths(command: str) -> list[str]:
     expansions = command_expansions(command)
     words = [word for segment in line_segments(command) for word, _ in _write_path_words(segment)]
@@ -242,19 +247,31 @@ def executable_text(command: str) -> str:
         end = token.match.start() if token.match is not None else len(command)
         header = command[start:end]
         kept.append(header)
-        groups = _pipeline_groups(header.rsplit("\n", 1)[-1])
-        readers = [
-            any(_shell_consumer(part) for part in group)
-            for group in groups for segment in group for _ in _heredoc_matches(_segment_text(segment))
-        ]
-        for index, body in enumerate(token.bodies):
-            if index >= len(readers) or readers[index] or not body.closed:
-                kept.append(executable_text(body.text))
-            elif body.expands:
-                kept.extend(_substitutions(body.text))
+        kept.extend(_executable_bodies(token.bodies, _heredoc_readers(header)))
         start = token.end
     kept.append(command[start:])
     return "\n".join(kept)
+
+
+def _heredoc_readers(header: str) -> list[bool]:
+    groups = _pipeline_groups(header.rsplit("\n", 1)[-1])
+    return [
+        any(_shell_consumer(part) for part in group)
+        for group in groups for segment in group for _ in _heredoc_matches(_segment_text(segment))
+    ]
+
+
+def _executable_bodies(bodies: tuple[ShellBody, ...], readers: list[bool]) -> list[str]:
+    return [
+        text for index, body in enumerate(bodies)
+        for text in _body_texts(body, read_as_shell=index >= len(readers) or readers[index])
+    ]
+
+
+def _body_texts(body: ShellBody, *, read_as_shell: bool) -> list[str]:
+    if read_as_shell or not body.closed:
+        return [executable_text(body.text)]
+    return _substitutions(body.text) if body.expands else []
 
 
 def _shell_consumer(segment: list[str]) -> bool:
@@ -286,6 +303,15 @@ def stdin_program(name: str, args: list[str]) -> bool:
     return True
 
 
+def _is_program_from_stdin(segment: list[str]) -> bool:
+    index = _payload_command_index(segment)
+    if index >= len(segment) or _interpreter_code_flags(_basename(segment[index])) is None:
+        return False
+    trailing = segment[index + 1:]
+    operands = [word for word in _words(_without_redirects(trailing)) if not word.startswith("-")]
+    return not operands or _is_stdin_program(_basename(segment[index]), trailing)
+
+
 def _logical_body(body: ShellBody) -> str:
     lines = body.text.splitlines()
     if body.strip_tabs:
@@ -301,7 +327,7 @@ def _line_writes(line: str, bodies: list[str | None]) -> list[LiteralWrite]:
         group_bodies = bodies[cursor:cursor + heredoc_total]
         cursor += heredoc_total
         target_writes = [write for segment in group for write in _content_words(segment)]
-        if not target_writes:
+        if not target_writes or any(map(_is_program_from_stdin, group)):
             continue
         contents = group_bodies if heredoc_total else _literal_contents(group)
         rows.extend(_paired_writes(target_writes, contents))
@@ -309,12 +335,16 @@ def _line_writes(line: str, bodies: list[str | None]) -> list[LiteralWrite]:
 
 
 def _paired_writes(target_writes: list[tuple[str, bool]], contents: list[str | None]) -> list[LiteralWrite]:
-    if not contents or None in contents:
+    texts = [text for text in contents if text is not None]
+    if not texts or len(texts) != len(contents):
         return []
-    if len(contents) == 1:
-        return [LiteralWrite(path, contents[0], append) for path, append in target_writes]
-    if len(contents) == len(target_writes):
-        return [LiteralWrite(path, text, append) for (path, append), text in zip(target_writes, contents)]
+    if len(texts) == 1:
+        return [LiteralWrite(path, texts[0], append) for path, append in target_writes]
+    if len(texts) == len(target_writes):
+        return [
+            LiteralWrite(path, text, append)
+            for (path, append), text in zip(target_writes, texts, strict=True)
+        ]
     return []
 
 
@@ -391,7 +421,7 @@ def _tee_words(segment: list[str]) -> list[tuple[str, bool]]:
     index = _command_word_index(segment)
     if index >= len(segment) or _basename(segment[index]) != "tee":
         return []
-    args = segment[index + 1:]
+    args = _without_redirects(segment[index + 1:])
     append = any(_bare(token) in TEE_APPEND_FLAGS for token in args)
     return [(token, append) for token in args if not _bare(token).startswith("-")]
 
@@ -511,14 +541,15 @@ def heredoc_events(command: str) -> list[HeredocEvent]:
     events: list[HeredocEvent] = []
     for line, bodies, raw_bodies in _logical_lines(command):
         cursor = 0
+        line_bodies = _LineBodies(bodies, raw_bodies)
         for group in _pipeline_groups(line):
-            group_events, cursor = _group_heredoc_events(group, bodies, raw_bodies, cursor)
+            group_events, cursor = _group_heredoc_events(group, line_bodies, cursor)
             events.extend(group_events)
     return events
 
 
 def _group_heredoc_events(
-    group: list[list[str]], bodies: list[str | None], raw_bodies: list[str], cursor: int,
+    group: list[list[str]], line_bodies: _LineBodies, cursor: int,
 ) -> tuple[list[HeredocEvent], int]:
     group_has_write_target = any(_write_path_writes(segment) for segment in group)
     events: list[HeredocEvent] = []
@@ -527,8 +558,8 @@ def _group_heredoc_events(
         for offset in range(heredoc_count):
             events.append(HeredocEvent(
                 consumer_segment=segment,
-                body=raw_bodies[cursor + offset],
-                dynamic=bodies[cursor + offset] is None,
+                body=line_bodies.raw_bodies[cursor + offset],
+                dynamic=line_bodies.bodies[cursor + offset] is None,
                 group_has_write_target=group_has_write_target,
             ))
         cursor += heredoc_count

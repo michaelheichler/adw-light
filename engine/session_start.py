@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 
 from lib import (
-    adw_copies, config as config_api, config_seal, first_run, merge_state, own_writes, reporting,
-    retention, session_state, wording_debt,
+    adw_copies, config as config_api, config_seal, first_run, language_index, language_layer,
+    merge_state, own_writes, reporting, retention, session_state, wording_debt,
 )
+from lib.catalog_actions import notice_template
 from lib.hookio import CONTRACT, CONTRACT_REMINDER, context, read_payload, write_payload
 
 SESSION_START_EVENT = "SessionStart"
@@ -15,10 +17,15 @@ LINKED_CONFIG_RULE = "linked_config_ignored"
 LINKED_CONFIG_KEY = "linked_configs"
 CONFIG_NOTES_KEY = "config_notes"
 SEAL_NOTES_KEY = "config_seal_notes"
-SEAL_NOTICE = (
-    "ADW Lite: the project config {path} no longer matches the hash that /adw-light:config "
-    "stored when it last wrote the file. The changed file still applies."
-)
+SEAL_NOTICE = notice_template("seal_notice")
+
+
+@dataclass(frozen=True, slots=True)
+class _ConfigNoteSite:
+    session_id: str
+    cwd: object
+    state_root: str | None
+    ledger_root: str | None
 
 
 def run(payload: dict | None = None, config: dict | None = None, *, drift: Callable[[], str] | None = None) -> dict:
@@ -35,8 +42,10 @@ def run(payload: dict | None = None, config: dict | None = None, *, drift: Calla
         if fresh:
             _mark_fresh_state(session_id, state_root)
         _count_wording_debt(session_id, fields.get("cwd"), state_root)
-        _note_linked_config(session_id, fields.get("cwd"), state_root, ledger_root)
-        _note_config_problems(session_id, fields.get("cwd"), state_root, ledger_root)
+        note_site = _ConfigNoteSite(session_id, fields.get("cwd"), state_root, ledger_root)
+        _note_linked_config(note_site)
+        _note_config_problems(note_site)
+        _promote_language_index()
         _start_setup(fields.get("cwd"))
     message = CONTRACT_REMINDER if fields.get("source") in REMINDER_SOURCES else CONTRACT
     notices = ((drift or _drift_notice)(), _seal_notice(session_id, fields.get("cwd"), state_root))
@@ -105,11 +114,11 @@ def _count_wording_debt(session_id: str, cwd: object, state_root: str | None) ->
         return
 
 
-def _note_linked_config(session_id: str, cwd: object, state_root: str | None, ledger_root: str | None) -> None:
-    if not isinstance(cwd, str) or not cwd:
+def _note_linked_config(site: _ConfigNoteSite) -> None:
+    if not isinstance(site.cwd, str) or not site.cwd:
         return
     try:
-        skipped = config_api.skipped_linked_config(cwd)
+        skipped = config_api.skipped_linked_config(site.cwd)
         if skipped is None:
             return
         fresh: list[str] = []
@@ -121,26 +130,25 @@ def _note_linked_config(session_id: str, cwd: object, state_root: str | None, le
             fresh.append(str(skipped))
             return {**state, LINKED_CONFIG_KEY: [*noted, str(skipped)][-32:]}
 
-        session_state.update_state(session_id, remember, state_root)
+        session_state.update_state(site.session_id, remember, site.state_root)
         for path in fresh:
             reporting.append_row({
-                "ts": reporting.now_iso(), "session_id": session_id, "hook": SESSION_START_EVENT,
-                "event": SESSION_START_EVENT, "family": "self_protection", "rule": LINKED_CONFIG_RULE,
+                "ts": reporting.now_iso(), "session_id": site.session_id,
+                "hook": SESSION_START_EVENT, "event": SESSION_START_EVENT,
+                "family": "self_protection", "rule": LINKED_CONFIG_RULE,
                 "path": path, "outcome": "release",
-            }, ledger_root)
+            }, site.ledger_root)
     except (OSError, ValueError, TypeError):
         return
 
 
-def _note_config_problems(
-    session_id: str, cwd: object, state_root: str | None, ledger_root: str | None,
-) -> None:
-    if not isinstance(cwd, str) or not cwd:
+def _note_config_problems(site: _ConfigNoteSite) -> None:
+    if not isinstance(site.cwd, str) or not site.cwd:
         return
     try:
-        notes = config_api.project_config_notes(cwd)
-        for note in _unseen_config_notes(session_id, notes, state_root):
-            reporting.append_row(_config_note_row(session_id, note), ledger_root)
+        notes = config_api.project_config_notes(site.cwd)
+        for note in _unseen_config_notes(site.session_id, notes, site.state_root):
+            reporting.append_row(_config_note_row(site.session_id, note), site.ledger_root)
     except (OSError, ValueError, TypeError):
         return
 
@@ -174,6 +182,14 @@ def _config_note_row(session_id: str, note: config_api.ConfigNote) -> dict:
 
 def _note_label(note: config_api.ConfigNote) -> str:
     return note.rule + ":" + note.key + ":" + note.path
+
+
+def _promote_language_index() -> None:
+    try:
+        if language_index.promote_staged_index(language_index.linguist_cache()):
+            language_layer.reload_index()
+    except RuntimeError:
+        return
 
 
 def _start_setup(cwd: object) -> None:

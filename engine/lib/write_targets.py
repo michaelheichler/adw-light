@@ -137,8 +137,16 @@ def _verb_words(segment: list[str], expansions: Expansions) -> list[tuple[str, s
         flagged = flag_targets(verb, _without_redirects(segment[index + 1:]), expansions.path)
         named: list[tuple[str, str | None]] = [(path, path) for path in flagged.paths]
         return named + [(word, None) for word in flagged.unknown]
+    return _argument_words(verb, segment, expansions)
+
+
+def _argument_words(
+    verb: str, segment: list[str], expansions: Expansions,
+) -> list[tuple[str, str | None]]:
     reading_sed = verb == "sed" and sed_reads_only(segment)
-    args = _without_redirects(segment[index + 1:]) if verb in ARGUMENT_VERBS and not reading_sed else []
+    operand_start = _command_word_index(segment) + 1
+    reads_arguments = verb in ARGUMENT_VERBS and not reading_sed
+    args = _without_redirects(segment[operand_start:]) if reads_arguments else []
     words = [expansions.pattern(token) for token in args]
     found: list[tuple[str, str | None]] = [(token, None) for token, word in zip(args, words) if word is None]
     if verb == "sed" and not sed_script_known(segment):
@@ -282,12 +290,17 @@ def _copy_or_git(segment: list[str], index: int, expansions: Expansions) -> Gate
     resolved = (token if verb == "git" and token in {"--source=stash@{0}", "stash@{0}"} else expansions.pattern(token)
                 for token in args)
     words = [word for word in resolved if word is not None]
-    if len(words) != len(args):
+    if len(words) != len(args) or (verb == "git" and _has_globbed_git_head(args, words)):
         return UNRESOLVED if verb in COPY_VERBS or _git_changes_paths(args, expansions) else NO_TARGETS
     if verb == "git":
         based = _with_env_worktree(segment[:index], words, expansions)
         return _git_targets(based, _GitSource(plain_call=index == 0, stdin=stdin_source(segment[index + 1:]), cwd=expansions.cwd))
     return _copy_gate(verb, args, expansions)
+
+
+def _has_globbed_git_head(args: list[str], words: list[str]) -> bool:
+    _, position = _git_base([_bare(token) for token in args])
+    return any(GLOB_CHARS.intersection(word) for word in words[:position])
 
 
 def _with_env_worktree(prefix: list[str], words: list[str], expansions: Expansions) -> list[str]:

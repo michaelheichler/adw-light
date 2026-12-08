@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import os
 import re
-from pathlib import Path
+from pathlib import Path, PurePath
 from typing import NamedTuple
 
 try:
@@ -11,12 +11,14 @@ try:
     from .folder_trees import recursive_operands, scratch_tree_directory
     from .git_globs import removed_paths, tree_paths
     from .incoming_paths import missing_stash
+    from .opaque_write import PythonSource, python_sources, python_writes
     from .payloads import resolved_path
     from .shell_expansion import Expansions, Tree
     from .shell_parse import _bare, _basename, _command_word_index, command_expansions, line_segments
     from .shell_syntax import _without_redirects
     from .temp_scope import (
-        Directories, _changes_directory, joined_paths, landing_directories, segment_directories,
+        Directories, Resolve, _changes_directory, joined_paths, landing_directories,
+        segment_directories, wrapped_directories,
     )
     from .test_units import language_of
     from .tests_policy import (
@@ -31,12 +33,14 @@ except ImportError:
     from folder_trees import recursive_operands, scratch_tree_directory
     from git_globs import removed_paths, tree_paths
     from incoming_paths import missing_stash
+    from opaque_write import PythonSource, python_sources, python_writes
     from payloads import resolved_path
     from shell_expansion import Expansions, Tree
     from shell_parse import _bare, _basename, _command_word_index, command_expansions, line_segments
     from shell_syntax import _without_redirects
     from temp_scope import (
-        Directories, _changes_directory, joined_paths, landing_directories, segment_directories,
+        Directories, Resolve, _changes_directory, joined_paths, landing_directories,
+        segment_directories, wrapped_directories,
     )
     from test_units import language_of
     from tests_policy import (
@@ -54,6 +58,9 @@ RM_LONG_OPTIONS = ("cached", "dry-run", "force", "quiet", "ignore-unmatch", "spa
 RM_SHORT_LETTERS = frozenset("fnqr")
 RM_KEEPING = ("cached", "dry-run")
 PATHSPEC_FILE_FLAG = "--pathspec-from-file"
+PYTHON_RELATIVE = "./"
+SKIPPED_ARCHIVE = ""
+SHELL_EXPANSION_RE = re.compile(r"[$`]")
 
 
 class Scope(NamedTuple):
@@ -61,6 +68,28 @@ class Scope(NamedTuple):
     directories: Directories
     outer: bool
     created: frozenset[Path] = frozenset()
+
+
+class GateOptions(NamedTuple):
+    landed: bool = False
+    staged: set[str] | None = None
+    unnamed: set[str] | None = None
+
+
+DEFAULT_GATE_OPTIONS = GateOptions()
+
+
+class _SegmentLayout(NamedTuple):
+    segments: list[list[str]]
+    places: list[Directories]
+    resolve: Resolve | None = None
+
+
+class _SegmentScan(NamedTuple):
+    segment: list[str]
+    expansions: Expansions
+    folders: Directories
+    cwd: Path
 
 
 def reachable_directories(command: str, cwd: Path) -> Directories:
@@ -71,33 +100,91 @@ def reachable_directories(command: str, cwd: Path) -> Directories:
 
 
 def gated_paths(
-    command: str, scope: Scope, *, landed: bool = False, staged: set[str] | None = None,
-    unnamed: set[str] | None = None,
+    command: str, scope: Scope, options: GateOptions = DEFAULT_GATE_OPTIONS,
 ) -> list[str]:
-    expansions = command_expansions(command, scope.cwd)
-    segments = line_segments(command)
-    places = (landing_directories(segments, scope.cwd, expansions.path, created=scope.created) if landed
-              else segment_directories(segments, scope.directories, expansions.path))
+    expansions, layout = _gate_layout(command, scope, options)
+    segments = layout.segments
+    rows = _segment_rows(command, layout, options.unnamed)
     paths: list[str] = []
-    for position, (segment, folders) in enumerate(zip(segments, places)):
+    for position, (segment, folders, from_python) in enumerate(rows):
         gated = gated_test_targets(segment, expansions)
-        if gated.unresolved and unnamed is not None:
-            unnamed.add(command)
+        if gated.unresolved and options.unnamed is not None:
+            options.unnamed.add(command)
         lookups = scope.outer and all(map(_changes_directory, segments[:position]))
         indexed = gated._replace(indexable=gated.indexable and lookups)
-        named = _segment_paths(segment, expansions, gated, folders, scope.cwd)
+        segment_scan = _SegmentScan(segment, expansions, folders, scope.cwd)
+        named = _segment_paths(segment_scan, gated) + from_python
         named.extend(_lookup_paths(indexed, folders, scope.cwd) or ())
-        if staged is not None and _index_only_git(segment):
-            staged.update(named)
+        if options.staged is not None and _index_only_git(segment):
+            options.staged.update(named)
         else:
             paths.extend(named)
-        if not _scratch_tree(segment, expansions, folders, scope.cwd):
-            paths.extend(_tree_tests(expansions.tree(segment)) or ())
-        paths.extend(_archive_paths(gated.archive, folders, scope.cwd) or ())
+        paths.extend(_side_paths(segment_scan, gated))
     return list(dict.fromkeys(paths))
 
 
-def _segment_paths(segment, expansions, gated, folders: Directories, cwd: Path) -> list[str]:
+def _gate_layout(
+    command: str, scope: Scope, options: GateOptions,
+) -> tuple[Expansions, _SegmentLayout]:
+    expansions, segments = command_expansions(command, scope.cwd), line_segments(command)
+    resolve = expansions.path
+    starts = (
+        landing_directories(segments, scope.cwd, resolve, created=scope.created) if options.landed
+        else segment_directories(segments, scope.directories, resolve)
+    )
+    return expansions, _SegmentLayout(segments, starts, resolve)
+
+
+def _side_paths(scan: _SegmentScan, gated: GatedTargets) -> list[str]:
+    trees = [] if _scratch_tree(scan) else (_tree_tests(scan.expansions.tree(scan.segment)) or [])
+    return [*trees, *(_archive_paths(gated.archive, scan.folders, scan.cwd) or ())]
+
+
+def python_payload_paths(command: str, cwd: Path) -> list[str]:
+    segments = line_segments(command)
+    resolve = command_expansions(command, cwd).path
+    places = landing_directories(segments, cwd, resolve)
+    rows = _segment_rows(command, _SegmentLayout(segments, places, resolve), None)
+    return list(dict.fromkeys(path for _segment, _folders, written in rows for path in written))
+
+
+def _segment_rows(
+    command: str, layout: _SegmentLayout, unnamed: set[str] | None,
+) -> list[tuple[list[str], Directories, list[str]]]:
+    sources = python_sources(command, layout.segments)
+    placed = zip(layout.segments, layout.places, strict=False)
+    wrapped = [wrapped_directories(segment, place, layout.resolve) for segment, place in placed]
+    placed_sources = zip(sources, wrapped, strict=False)
+    found = [_python_targets(source, folders) for source, folders in placed_sources]
+    if unnamed is not None and any(unplaced for _paths, unplaced in found):
+        unnamed.add(command)
+    paths = [written for written, _unplaced in found]
+    moves = zip(layout.places, wrapped, strict=False)
+    folders = [_joined_folders(place, moved) for place, moved in moves]
+    return list(zip(layout.segments, folders, paths, strict=False))
+
+
+def _joined_folders(place: Directories, moved: Directories) -> Directories:
+    if place is None or moved is None:
+        return place
+    return place if moved == place else tuple(sorted({*place, *moved}))
+
+
+def _python_targets(source: PythonSource | None, folders: Directories) -> tuple[list[str], bool]:
+    if source is None:
+        return [], False
+    found = python_writes(source.text)
+    written = [write.path for write in found.writes if not write.creates_directory]
+    literal = [path for path in written if not (source.dynamic and SHELL_EXPANSION_RE.search(path))]
+    placed = [PYTHON_RELATIVE + path if path.startswith("~") else path for path in literal]
+    relative = [path for path in placed if not PurePath(path).is_absolute()]
+    lost = folders is None and bool(relative)
+    unplaced = found.unresolved or len(placed) < len(written) or lost
+    return joined_paths(placed, folders), unplaced
+
+
+def _segment_paths(scan: _SegmentScan, gated: GatedTargets) -> list[str]:
+    segment, expansions, folders, cwd = scan
     if not folders or folders == OUTER_START:
         return joined_paths([*gated.paths, *mutation_targets(segment, expansions)], folders)
     paths = []
@@ -119,20 +206,28 @@ def _archive_paths(read: ArchiveRead | None, folders: Directories, cwd: Path) ->
     found: list[str] = []
     for folder in folders:
         landed = None if read.source == STDIN else landed_paths(read, cwd / folder)
-        destination = str(cwd / folder / read.directory)
-        if landed is None and (_scratch_directory(destination, cwd) or untracked_scratch(destination, project_root(str(cwd)))):
+        if landed is not None:
+            found.extend(os.path.normpath(os.path.join(folder, path)) for path in landed)
             continue
-        if landed is None:
-            named = os.path.normpath(os.path.join(folder, read.directory))
-            if is_test_path(named, str(cwd)):
-                found.append(named)
-                continue
+        named = _unlanded_archive_path(read, folder, cwd)
+        if named is None:
             return found or None
-        found.extend(os.path.normpath(os.path.join(folder, path)) for path in landed)
+        if named != SKIPPED_ARCHIVE:
+            found.append(named)
     return found
 
 
-def _scratch_tree(segment: list[str], expansions: Expansions, folders: Directories, cwd: Path) -> bool:
+def _unlanded_archive_path(read: ArchiveRead, folder: str, cwd: Path) -> str | None:
+    destination = str(cwd / folder / read.directory)
+    in_scratch = _scratch_directory(destination, cwd)
+    if in_scratch or untracked_scratch(destination, project_root(str(cwd))):
+        return SKIPPED_ARCHIVE
+    named = os.path.normpath(os.path.join(folder, read.directory))
+    return named if is_test_path(named, str(cwd)) else None
+
+
+def _scratch_tree(scan: _SegmentScan) -> bool:
+    segment, expansions, folders, cwd = scan
     paths = [expansions.path(raw) for raw, _follow in recursive_operands(segment)]
     if not paths or folders is None or any(path is None for path in paths):
         return False

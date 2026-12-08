@@ -6,40 +6,46 @@ from typing import NamedTuple
 
 try:
     from . import german_punctuation
+    from .catalog_actions import action_text
+    from .comment_directives import is_pure_switch, tool_switch
     from .comment_rules import (
         COMMENT_RE,
         DEFERRED_TAG_RE,
-        DIRECTIVE_COMMENT_RE,
         HEADER_COMMENT_RE,
     )
     from .file_kinds import _is_prose
     from .findings import finding_row, spanning
     from .markup import (
         FencePolicy,
-        _blank_keep_newlines,
         _strip_inline_code,
+        blank_keeping_newlines,
+        html_block_pattern,
         markdown_lines,
         mask_quoted,
+        replace_html_blocks,
     )
     from .prose_language import ENGLISH, GERMAN
     from .scan_lines import _SourceLine
     from .test_rules.principle_citation import citation_comment_markers, match_comment_citation
 except ImportError:
     import german_punctuation
+    from catalog_actions import action_text
+    from comment_directives import is_pure_switch, tool_switch
     from comment_rules import (
         COMMENT_RE,
         DEFERRED_TAG_RE,
-        DIRECTIVE_COMMENT_RE,
         HEADER_COMMENT_RE,
     )
     from file_kinds import _is_prose
     from findings import finding_row, spanning
     from markup import (
         FencePolicy,
-        _blank_keep_newlines,
         _strip_inline_code,
+        blank_keeping_newlines,
+        html_block_pattern,
         markdown_lines,
         mask_quoted,
+        replace_html_blocks,
     )
     from prose_language import ENGLISH, GERMAN
     from scan_lines import _SourceLine
@@ -60,8 +66,10 @@ URL_RE = re.compile(r"https?://\S+", re.IGNORECASE)
 PRONOUN_APOS_RE = re.compile(r"\b(your|their|her|our|its)'s\b", re.IGNORECASE)
 ITS_APOS_RE = re.compile(r"(?<![\w\"'])its" + chr(39) + r"(?!\w)", re.IGNORECASE)
 DECADE_APOS_RE = re.compile(r"(?:\b\d{3}0|'\d0)'s\b")
-HTML_CODE_RE = re.compile(r"<(code|pre)\b[^>]*>.*?</\1>", re.IGNORECASE | re.DOTALL)
-HTML_SCRIPT_STYLE_RE = re.compile(r"<(script|style)\b[^>]*>.*?</\1>", re.IGNORECASE | re.DOTALL)
+HTML_CODE_BLOCKS = html_block_pattern(("code", "pre"), comments=False, closer_space=False)
+HTML_SCRIPT_STYLE_BLOCKS = html_block_pattern(
+    ("script", "style"), comments=False, closer_space=False,
+)
 
 
 SHELL_IN_CONFIG_RE = re.compile(
@@ -72,17 +80,17 @@ SHELL_IN_CONFIG_RE = re.compile(
 
 PUNCTUATION_RULES = (
     ("clean", (BAD_DASH_RE, MINUS_AS_DASH_RE), "banned_dash",
-     "Banned dash character in ", "Use ASCII hyphen or rewrite the sentence."),
+     "Banned dash character in ", action_text("banned_dash")),
     ("prose", (DASH_BREAK_RE,), "dash_break",
-     "Double hyphen clause break in ", "Use a comma, period, or parentheses."),
+     "Double hyphen clause break in ", action_text("dash_break")),
     ("prose", (SPACED_HYPHEN_RE,), "spaced_hyphen",
-     "Spaced hyphen acts as a dash in ", "Use a comma, period, parentheses, or close up the hyphen."),
+     "Spaced hyphen acts as a dash in ", action_text("spaced_hyphen")),
     ("semicolon", (PROSE_SEMICOLON_RE,), "prose_semicolon",
-     "Semicolon appears in prose in ", "Use a comma, period, or parentheses."),
+     "Semicolon appears in prose in ", action_text("prose_semicolon")),
     ("clean", (PRONOUN_APOS_RE, ITS_APOS_RE), "pronoun_apostrophe",
-     "Possessive pronoun has an apostrophe in ", "Use the possessive pronoun without apostrophe."),
+     "Possessive pronoun has an apostrophe in ", action_text("pronoun_apostrophe")),
     ("clean", (DECADE_APOS_RE,), "decade_apostrophe",
-     "Decade written as a possessive in ", "Write the decade as a plural."),
+     "Decade written as a possessive in ", action_text("decade_apostrophe")),
 )
 GERMAN_PUNCTUATION_RULES = german_punctuation.german_rules(PUNCTUATION_RULES)
 
@@ -117,7 +125,7 @@ class ColonCount:
         noun = "colon" if self.total == 1 else "colons"
         row = finding_row("punctuation", "prose_colon", self.first.number,
                           f"{self.total} sentence {noun} in {self.first.path} (limit {self.limit}).",
-                          self.first.text, "Replace excess colons with commas, periods, or parentheses.", match=":")
+                          self.first.text, action_text("prose_colon"), match=":")
         return [spanning(dict(row, occurrences=self.total), self.last)]
 
 
@@ -145,28 +153,42 @@ def _punctuation_texts(views: _PunctuationLine, prose: bool, config: bool) -> di
     return {"clean": views.whole, "prose": prose_part, "semicolon": semicolon}
 
 
-def _colon_text(source: _SourceLine, visible: str, prose: bool, language: str, fallback: str, config: bool) -> str:
+class _ColonInput(NamedTuple):
+    visible: str
+    language: str
+    fallback: str
+    file_kind: _PunctuationFile
+
+
+def _colon_text(source: _SourceLine, colon: _ColonInput) -> str:
+    prose, config = colon.file_kind
     if prose or config or ":" not in source.text or source.path.lower().endswith((".py", ".pyi")):
-        return fallback
+        return colon.fallback
     citation = match_comment_citation(citation_comment_markers(source.path), source.text)
     if citation is None:
-        return fallback
+        return colon.fallback
     quote_start = citation.start(1)
-    visible = visible.lstrip()
+    visible = colon.visible.lstrip()
     if not visible.startswith(citation.string[:quote_start]):
-        return fallback
-    return URL_RE.sub("", _clean_view(visible[quote_start:], language))
+        return colon.fallback
+    return URL_RE.sub("", _clean_view(visible[quote_start:], colon.language))
 
 
-def _scan_punctuation(
-    source_line: _SourceLine, scan_line: _PunctuationLine, file_kind: _PunctuationFile,
-    language: str = ENGLISH, colons: ColonCount | None = None,
-) -> list[dict]:
+class PunctuationInput(NamedTuple):
+    line: _PunctuationLine
+    file_kind: _PunctuationFile
+    language: str = ENGLISH
+    colons: ColonCount | None = None
+
+
+def _scan_punctuation(source_line: _SourceLine, scan: PunctuationInput) -> list[dict]:
+    scan_line, file_kind, language, colons = scan
     prose, config = file_kind
     rules = GERMAN_PUNCTUATION_RULES if language == GERMAN else PUNCTUATION_RULES
     texts = _punctuation_texts(_punctuation_views(scan_line, language, config), prose, config)
     if colons is not None:
-        colons.count(source_line, _colon_text(source_line, scan_line.prose_dash, prose, language, texts["semicolon"], config))
+        colon = _ColonInput(scan_line.prose_dash, language, texts["semicolon"], file_kind)
+        colons.count(source_line, _colon_text(source_line, colon))
     rows = []
     for target, regexes, rule, detail, action in rules:
         found = _first_match(regexes, texts[target])
@@ -189,8 +211,8 @@ def _first_match(regexes: tuple[re.Pattern[str], ...], text: str) -> str | None:
 
 
 def _strip_punctuation_blocks(path: str, text: str, prose: bool | None = None) -> str:
-    text = HTML_CODE_RE.sub(_blank_keep_newlines, text)
-    text = HTML_SCRIPT_STYLE_RE.sub(_blank_keep_newlines, text)
+    text = replace_html_blocks(text, HTML_CODE_BLOCKS, blank_keeping_newlines)
+    text = replace_html_blocks(text, HTML_SCRIPT_STYLE_BLOCKS, blank_keeping_newlines)
     if not (prose if prose is not None else _is_prose(path, text)):
         return text
     return "\n".join(
@@ -208,6 +230,7 @@ def _punctuation_prose_part(line: str, prose: bool, config: bool) -> str:
     if not leading:
         return ""
     body = leading.group(1)
-    if DIRECTIVE_COMMENT_RE.match(line.strip()) or HEADER_COMMENT_RE.search(body):
+    if is_pure_switch(line.strip()) or HEADER_COMMENT_RE.search(body):
         return ""
-    return DEFERRED_TAG_RE.sub("", body, count=1)
+    switch = tool_switch(body)
+    return switch.reason if switch is not None else DEFERRED_TAG_RE.sub("", body, count=1)

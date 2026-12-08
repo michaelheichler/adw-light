@@ -7,6 +7,7 @@ from functools import partial
 from importlib import import_module
 from pathlib import Path
 from time import monotonic
+from types import ModuleType
 from typing import Any
 
 CLI_STARTED_AT = monotonic() if __name__ == "__main__" else None
@@ -59,7 +60,6 @@ def run(
 ) -> dict[str, Any]:
     if started_at is None:
         started_at = monotonic()
-    hookio = import_module("lib.hookio")
 
     if event in {"Stop", "SubagentStop"}:
         until = _deadline(started_at)
@@ -71,10 +71,13 @@ def run(
     if module_name is None:
         return {}
     module = import_module(module_name)
-    handler = module.run
     if event == "SessionStart":
-        return handler(payload, settings, drift=lambda: "")
-    result = handler(payload, settings)
+        return module.run(payload, settings, drift=lambda: "")
+    return _hook_response(event, module, module.run(payload, settings))
+
+
+def _hook_response(event: str, module: ModuleType, result: dict[str, Any]) -> dict[str, Any]:
+    hookio = import_module("lib.hookio")
     if event == "PostToolBatch":
         return module.cli_response(result)
     if event == "PreToolUse":
@@ -87,7 +90,7 @@ def run(
 def overflow_response(event: str, payload: dict, config: dict) -> dict:
     hookio = import_module("lib.hookio")
     blockers = import_module("lib.blocker_state")
-    reason = "ADW Lite could not fit the event in memory. Retry with a smaller tool call."
+    reason = import_module("lib.catalog_actions").notice_text("event_overflow")
     blockers.hold_undecidable(payload, config, blockers.RECORD_ERROR_KEY, reason)
     if event == "PreToolUse":
         return hookio.claude_pretool_response(hookio.deny(reason))
@@ -106,7 +109,7 @@ def _dispatch(event, payload, config, *, started_at: float | None = None):
     if payload is hookio.INPUT_OVERFLOW:
         return overflow_response(event, payload, config)
     if payload is hookio.PARSE_FAILURE:
-        reason = "ADW Lite could not read the hook event."
+        reason = import_module("lib.catalog_actions").notice_text("event_unreadable")
         result = hookio.claude_pretool_response(hookio.deny(reason)) if event == "PreToolUse" else hookio.stop_block(reason)
         if event in {"PostToolUse", "PostToolBatch"}:
             result = hookio.advise(reason, event)

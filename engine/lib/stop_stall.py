@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from . import blocker_state, reporting, stop_scan
+from .catalog_actions import notice_text
 
 DEFAULT_LIMIT = 2
 OWN_FINDING_LIMIT = 5
@@ -75,16 +76,12 @@ def _own_findings(findings: list[dict]) -> str:
 def notice(blocking: BlockingSet, repeats: int, report: str) -> str:
     tail = f" Full report: {report}" if report else ""
     if not blocking.findings:
-        return f"agent-discipline-watcher: the same Stop block repeated {repeats} times with no change. Not blocking again.{tail}"
+        return notice_text("stall_repeat", repeats=repeats, tail=tail)
     if blocking.owned:
-        return (
-            f"agent-discipline-watcher: the agent left its own findings unfixed through {repeats} identical Stops. "
-            f"Not blocking again. Unfixed: {_own_findings(blocking.findings)}.{tail}"
-        )
+        return notice_text("stall_own", repeats=repeats, findings=_own_findings(blocking.findings), tail=tail)
     count = len(blocking.findings)
-    return (
-        f"agent-discipline-watcher: {count} findings in {_files(blocking.findings)} are unchanged "
-        f"since the last {repeats} Stops. Not blocking again.{tail}"
+    return notice_text(
+        "stall_unchanged", count=count, files=_files(blocking.findings), repeats=repeats, tail=tail,
     )
 
 

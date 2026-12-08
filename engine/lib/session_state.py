@@ -26,6 +26,7 @@ SESSION_LEASE_SUFFIX = ".lease.json"
 SESSION_LEASE_TTL_SECONDS = 900
 EXPLAINED_KEY = "explained_rules"
 RETIRED_KEYS = frozenset({"after_run", "commit_scan_receipts", "nested_repos"})
+HELD_REPORTS_KEY = "held_reports"
 
 
 def plugin_data_home() -> Path:
@@ -37,12 +38,45 @@ def referenced_blocker_reports(state_root: Path) -> set[str]:
     for state_file in state_root.glob("*/state.json"):
         state = json.loads(state_file.read_text(encoding="utf-8"))
         for scope in state.get("unresolved_blockers", {}).values():
-            for record in scope.values():
-                if isinstance(record, dict) and isinstance(record.get("report"), str):
-                    paths.add(record["report"])
-            for reason in scope.get("pending", {}).values():
-                paths.update(line.partition(": ")[2] for line in reason.splitlines())
+            paths.update(_scope_reports(scope))
     return paths
+
+
+def _scope_reports(scope: object) -> set[str]:
+    if not isinstance(scope, dict):
+        return _reference_strings(scope)
+    records = [record.get("report") for record in scope.values() if isinstance(record, dict)]
+    pending = scope.get("pending", {})
+    held = _pending_held(scope.get(HELD_REPORTS_KEY, {}), pending)
+    return _reference_strings([records, pending, held])
+
+
+def _pending_held(held: object, pending: object) -> object:
+    if not isinstance(held, dict) or not isinstance(pending, dict):
+        return held
+    return [reports for key, reports in held.items() if key in pending]
+
+
+def _reference_strings(stored: object) -> set[str]:
+    references: set[str] = set()
+    unvisited = [stored]
+    while unvisited:
+        value = unvisited.pop()
+        references.update(_line_references(value))
+        unvisited.extend(_nested_values(value))
+    return references
+
+
+def _line_references(value: object) -> set[str]:
+    if not isinstance(value, str):
+        return set()
+    return {value, *(line.partition(": ")[2] for line in value.splitlines())}
+
+
+def _nested_values(value: object) -> list[object]:
+    if isinstance(value, dict):
+        return list(value.values())
+    return value if isinstance(value, list) else []
 
 
 def models_root() -> Path:

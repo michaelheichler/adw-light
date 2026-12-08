@@ -6,6 +6,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import NamedTuple
 
+from .catalog_actions import notice_text
 from .commit_functions import functions_use_script_name, with_script_name
 from .commit_functions import with_positional as _with_positional
 from .path_policy import anchored
@@ -30,18 +31,12 @@ STDIN_PATHS = frozenset({"-", "/dev/stdin"})
 FD_PATH_RE = re.compile(r"/dev/fd/(\d+)")
 COMMIT_WORD_RE = re.compile(r"\bcommit\b", re.IGNORECASE)
 
-PLAIN_COMMIT = "Run git commit as its own plain command."
-PIPED_SHELL = f"This command pipes text that names commit into a shell, so the commit gate cannot read it. {PLAIN_COMMIT}"
-UNREAD_SCRIPT = f"This command runs a script the commit gate cannot read, so it cannot check for a commit. {PLAIN_COMMIT}"
-NAMED_SCRIPT = f"This command runs a script the commit gate cannot read, and the command or the script names commit. {PLAIN_COMMIT}"
-MISSING_SCRIPT = (
-    "This command runs a script that does not exist yet, after a step the commit gate cannot follow that may create it. "
-    "Create the script in its own tool call, then run it."
-)
-STALE_SCRIPT = (
-    "This command changes a script or its folder and then runs it in the same call, so the commit gate would read "
-    "the old script. Change the script in its own tool call, then run it."
-)
+PLAIN_COMMIT = notice_text("commit_plain")
+PIPED_SHELL = notice_text("commit_piped_shell")
+UNREAD_SCRIPT = notice_text("commit_unread_script")
+NAMED_SCRIPT = notice_text("commit_named_script")
+MISSING_SCRIPT = notice_text("commit_missing_script")
+STALE_SCRIPT = notice_text("commit_stale_script")
 
 
 class UnreadableCommit(Exception):

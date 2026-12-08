@@ -14,6 +14,7 @@ from typing import NamedTuple
 
 try:
     from . import families, german_rules, prose_language, test_rules
+    from .catalog_actions import notice_text
     from .findings import Outcome, VerdictKind
     from .payloads import cwd as payload_cwd, exact_string_dict, session_id as payload_session_id
 except ImportError:
@@ -21,6 +22,7 @@ except ImportError:
     import german_rules
     import prose_language
     import test_rules
+    from catalog_actions import notice_text
     from findings import Outcome, VerdictKind
     from payloads import cwd as payload_cwd, exact_string_dict, session_id as payload_session_id
 
@@ -34,9 +36,6 @@ REPORT_ONLY_RULES = frozenset({"wording_debt_lock", "wording_test_gap", "hard_co
 FIXED_OBSERVE_RULES = frozenset({"file_length_warning", "file_length_critical", "commit_unread", "write_unproven", "comments_unchecked"}) | REPORT_ONLY_RULES
 STRICT_HARD_BLOCK_RULES = frozenset({
     "wording_assertion", "wording_exception_match", "wording_log_assertion", "wording_ui_locator",
-    "added_comment",
-    "added_docstring",
-    "unresolved_doc_reference",
     "what_comment",
     "what_docstring",
     "weak_why_comment",
@@ -96,7 +95,7 @@ DEFAULTS = {
         "filler": "observe",
         "throat_clearing_idiom": "observe",
         "meta_commentary_idiom": "observe",
-        "unresolved_doc_reference": "enforce",
+        "unresolved_doc_reference": "observe",
         "ai_closer": "observe",
         "greeting_opener": "observe",
         "hedge_stack": "observe",
@@ -136,7 +135,7 @@ DEFAULTS = {
         "ste_sentence_length": "observe",
         "ste_synonym_rotation": "observe",
         "ste_dangling_conjunction": "observe",
-        "passive_voice": "enforce",
+        "passive_voice": "observe",
         "banned_adverb": "enforce",
         "weak_sentence_starter": "enforce",
         "file_length_warning": "observe",
@@ -157,6 +156,18 @@ DEFAULTS = {
         "typed_ellipsis": "off",
         **test_rules.default_gates(test_rules.RULE_SETS),
         **german_rules.default_gates(german_rules.RULE_SETS),
+        "unconfirmed_directive": "observe",
+        "ste_paragraph_length": "observe",
+        "ste_contraction": "observe",
+        "ste_progressive_tense": "observe",
+        "ste_gerund_phrase": "observe",
+        "doc_comment_size": "enforce",
+        "doc_sentence_length": "enforce",
+        "doc_paragraph_length": "enforce",
+        "doc_contraction": "enforce",
+        "doc_progressive_tense": "enforce",
+        "doc_present_perfect": "enforce",
+        "doc_gerund_phrase": "observe",
     },
     "kill_switches": {},
     "data_boundary": {"enabled": False},
@@ -225,16 +236,41 @@ class ConfigNote(NamedTuple):
 
 
 def _reject_json_constant(value: str) -> object:
-    raise ValueError(f"non-standard JSON constant {value}")
+    raise ValueError(notice_text("config_json_constant", value=value))
 
 
 def _reject_duplicate_keys(pairs: list[tuple[object, object]]) -> dict[object, object]:
     result: dict[object, object] = {}
     for key, value in pairs:
         if key in result:
-            raise ValueError(f"duplicate JSON key {key!r}")
+            raise ValueError(notice_text("config_duplicate_key", key=repr(key)))
         result[key] = value
     return result
+
+
+def _string_state(byte: int, *, escaped: bool) -> tuple[bool, bool]:
+    if escaped:
+        return True, False
+    return byte != 34, byte == 92
+
+
+def _open_bracket(byte: int, stack: list[int]) -> None:
+    stack.append(byte)
+    if len(stack) > MAX_PROJECT_CONFIG_DEPTH:
+        raise ConfigLoadError(notice_text("config_depth"))
+
+
+def _close_bracket(byte: int, stack: list[int]) -> None:
+    if not stack or (byte == 93 and stack[-1] != 91) or (byte == 125 and stack[-1] != 123):
+        raise ConfigLoadError(notice_text("config_delimiters"))
+    stack.pop()
+
+
+def _track_bracket(byte: int, stack: list[int]) -> None:
+    if byte in (91, 123):
+        _open_bracket(byte, stack)
+    if byte in (93, 125):
+        _close_bracket(byte, stack)
 
 
 def _check_json_depth(raw: bytes) -> None:
@@ -243,63 +279,50 @@ def _check_json_depth(raw: bytes) -> None:
     escaped = False
     for byte in raw:
         if in_string:
-            if escaped:
-                escaped = False
-            elif byte == 92:
-                escaped = True
-            elif byte == 34:
-                in_string = False
+            in_string, escaped = _string_state(byte, escaped=escaped)
             continue
-        if byte == 34:
-            in_string = True
-        elif byte in (91, 123):
-            stack.append(byte)
-            if len(stack) > MAX_PROJECT_CONFIG_DEPTH:
-                raise ConfigLoadError("project config nesting exceeds the limit")
-        elif byte in (93, 125):
-            if not stack or (byte == 93 and stack[-1] != 91) or (byte == 125 and stack[-1] != 123):
-                raise ConfigLoadError("project config has mismatched delimiters")
-            stack.pop()
+        in_string = byte == 34
+        _track_bracket(byte, stack)
 
 
 def _read_project_bytes(path: Path) -> bytes | None:
     descriptor = -1
     try:
         if path.stat().st_size > MAX_PROJECT_CONFIG_BYTES:
-            raise ConfigLoadError("project config exceeds the size limit")
+            raise ConfigLoadError(notice_text("config_size"))
         descriptor = os.open(path, os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0))
         metadata = os.fstat(descriptor)
         if not stat.S_ISREG(metadata.st_mode):
-            raise ConfigLoadError("project config is not a regular file")
+            raise ConfigLoadError(notice_text("config_not_file"))
         with os.fdopen(descriptor, "rb") as stream:
             descriptor = -1
             raw = stream.read(MAX_PROJECT_CONFIG_BYTES + 1)
     except FileNotFoundError:
         return None
     except OSError as exc:
-        raise ConfigLoadError(f"project config is unreadable: {exc}") from exc
+        raise ConfigLoadError(notice_text("config_unreadable", error=exc)) from exc
     finally:
         if descriptor >= 0:
             os.close(descriptor)
     if len(raw) > MAX_PROJECT_CONFIG_BYTES:
-        raise ConfigLoadError("project config exceeds the size limit")
+        raise ConfigLoadError(notice_text("config_size"))
     return raw
 
 
 def _validate_legacy_family_values(fields: dict[str, object]) -> None:
-    namespaces = [fields]
     checks = fields.get("checks")
-    if operator.is_(type(checks), dict):
-        namespaces.append(checks)
-    for namespace in namespaces:
-        for family in GATE_FAMILIES:
-            if family in namespace and not operator.is_(type(namespace[family]), bool):
-                raise ConfigLoadError(f"legacy family {family} must be a JSON boolean")
+    namespaces = [fields, checks] if operator.is_(type(checks), dict) else [fields]
+    invalid_family = next((
+        family for namespace in namespaces for family in GATE_FAMILIES
+        if family in namespace and not operator.is_(type(namespace[family]), bool)
+    ), None)
+    if invalid_family is not None:
+        raise ConfigLoadError(notice_text("config_legacy_family", family=invalid_family))
 
 
 def _validate_tests_policy(fields: dict[str, object]) -> None:
     if "tests" in fields and fields["tests"] not in TESTS_POLICIES:
-        raise ConfigLoadError("tests must be allow or deny")
+        raise ConfigLoadError(notice_text("config_tests_policy"))
 
 
 def _try_drop_bad_owner_keys(settings: dict[str, object]) -> tuple[tuple[str, str], ...]:
@@ -328,9 +351,9 @@ def _parse_project_config(path: Path, raw: bytes) -> ProjectConfig:
             parse_constant=_reject_json_constant,
         )
     except (UnicodeDecodeError, ValueError, RecursionError) as exc:
-        raise ConfigLoadError(f"project config is not valid JSON: {exc}") from exc
+        raise ConfigLoadError(notice_text("config_invalid_json", error=exc)) from exc
     if not operator.is_(type(data), dict):
-        raise ConfigLoadError("project config must contain a JSON object")
+        raise ConfigLoadError(notice_text("config_no_object"))
     fields = exact_string_dict(data)
     _validate_legacy_family_values(fields)
     _validate_tests_policy(fields)

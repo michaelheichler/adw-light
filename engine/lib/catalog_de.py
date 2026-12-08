@@ -4,8 +4,10 @@ from typing import NamedTuple
 
 try:
     from . import german_rules
+    from .catalog_actions import CountedNoun
 except ImportError:
     import german_rules
+    from catalog_actions import CountedNoun
 
 
 class GermanEntry(NamedTuple):
@@ -14,25 +16,41 @@ class GermanEntry(NamedTuple):
     action: str
 
 
+class CountedText(NamedTuple):
+    text: str
+    nouns: tuple[tuple[str, CountedNoun], ...]
+
+    def format(self, **counts: int) -> str:
+        return self.text.format(**{name: noun.counted(counts[name]) for name, noun in self.nouns})
+
+
+FINDINGS = CountedNoun("Befund", "Befunde")
 BLOCK_LEAD = "agent-discipline-watcher hat diese Befunde blockiert:"
 OBSERVE_LEAD = (
     "agent-discipline-watcher beobachtet diese Befunde und blockiert nicht. "
-    "Prüf jeden Befund und behebe ihn oder begründe, warum er bleibt."
+    "Begründe jeden Befund, den du nicht behebst."
 )
-INHERITED_LEAD = (
-    "agent-discipline-watcher: Diese Datei hatte schon {count} Befunde, "
-    "die du nicht geschrieben hast. Behebe sie, solange du hier arbeitest."
+IMPORTED_LEAD = CountedText(
+    "agent-discipline-watcher: kopierter Inhalt, nicht deiner. {count} in {files}. "
+    "Nichts blockiert. Behebe Befunde in diesem Inhalt nur, wenn er dir jetzt gehört.",
+    (("count", FINDINGS), ("files", CountedNoun("kopierten Datei", "kopierten Dateien"))),
 )
-IMPORTED_LEAD = (
-    "agent-discipline-watcher: kopierter Inhalt, nicht deiner. {count} Befunde in {files} "
-    "kopierten Dateien. Nichts blockiert. Behebe sie nur, wenn dir dieser Inhalt jetzt gehört."
+INHERITED_LEAD = CountedText(
+    "agent-discipline-watcher: Diese Datei hatte schon vor dieser Änderung {count}. "
+    "Ändere nur, was die Aufgabe verlangt.",
+    (("count", FINDINGS),),
 )
+PRESERVE_ACTION = "Ändere vorhandenen Inhalt nur, wenn der Nutzer es verlangt."
 FULL_REPORT = "Vollständiger Bericht"
-MORE_FINDINGS = "weitere Befunde"
+MORE_FINDINGS = CountedNoun("weiterer Befund", "weitere Befunde")
 PRINCIPLE_LABEL = "Prinzip"
 
 RULES: dict[str, GermanEntry] = {
-    "unresolved_doc_reference": GermanEntry("Unbekannter Name", "Der Name fehlt in dieser Datei", "Nutze einen Namen aus der Datei oder Backticks."),
+    "unresolved_doc_reference": GermanEntry(
+        "Unbekannter Name",
+        "Der Name fehlt in dieser Datei",
+        "Nutz einen Namen aus der Datei oder Backticks.",
+    ),
     "banned_dash": GermanEntry(
         "Unzulässiger Strich",
         "Meldet den Geviertstrich und den Halbgeviertstrich ohne Leerzeichen",
@@ -46,7 +64,8 @@ RULES: dict[str, GermanEntry] = {
     "spaced_hyphen": GermanEntry(
         "Bindestrich mit Leerzeichen",
         "Meldet einen Bindestrich mit Leerzeichen, der einen Gedankenstrich ersetzt",
-        "Setz ein Komma oder einen Punkt, oder schließ den Bindestrich an das Wort an.",
+        "Ersetz den Bindestrich durch ein Komma, einen Punkt oder einen Bindestrich ohne "
+        "Leerzeichen.",
     ),
     "prose_colon": GermanEntry(
         "Zu viele Doppelpunkte im Satzinneren",
@@ -86,11 +105,8 @@ RULES: dict[str, GermanEntry] = {
     "de_parataxis": GermanEntry(
         "Telegrammstil",
         "Meldet eine Reihe kurzer Hauptsätze ohne Verbindung, die ein Komma, weil, die oder und verbinden würde",
-        "Verbinde die Sätze, die zusammengehören: mit einem Nebensatz (weil, wenn, sodass, nachdem), "
-        "einem Relativsatz (der, die, das), einer Apposition, einer Partizip- oder Infinitivgruppe "
-        "oder mit und und aber. Geviertstrich, Halbgeviertstrich und Semikolon bleiben verboten, "
-        "also verbindet ein Komma oder eine Konjunktion. Beispiel: „Wir haben eine Pumpe entwickelt. "
-        "Sie misst den Druck.“ wird zu „Wir haben eine Pumpe entwickelt, die den Druck misst.“",
+        "Verbinde zusammengehörige Sätze mit einem Nebensatz, einem Relativsatz, einer Apposition "
+        "oder mit „und“ und „aber“.",
     ),
     "de_uniform_rhythm": GermanEntry(
         "Gleichförmiger Satzrhythmus",
@@ -115,7 +131,7 @@ RULES: dict[str, GermanEntry] = {
     "filler": GermanEntry(
         "Füllphrase",
         "Streicht eine Wendung, die Wörter und keine Bedeutung bringt",
-        "Streich die Wendung und sag den Punkt direkt.",
+        "Streich die Wendung.",
     ),
     "throat_clearing": GermanEntry(
         "Anlauf vor dem Punkt",
@@ -160,7 +176,7 @@ RULES: dict[str, GermanEntry] = {
     "empty_intensifier": GermanEntry(
         "Leerer Verstärker",
         "Streicht einen Verstärker, der Nachdruck und keine Bedeutung bringt",
-        "Streich den Verstärker oder wähl ein treffenderes Wort.",
+        "Streich den Verstärker.",
     ),
     "ai_closer": GermanEntry(
         "Floskel zum Abschluss",
@@ -215,7 +231,7 @@ RULES: dict[str, GermanEntry] = {
     "formulaic_filler": GermanEntry(
         "Ausgewogenheitsfloskel",
         "Streicht it is important to note, on one hand und first and foremost",
-        "Streich die Floskel und sag den Punkt.",
+        "Streich die Floskel.",
     ),
     "formulaic_opener": GermanEntry(
         "Standarderöffnung",
@@ -230,7 +246,7 @@ RULES: dict[str, GermanEntry] = {
     "hedge_stack": GermanEntry(
         "Gestapelte Einschränkungen",
         "Streicht gehäufte Einschränkungen, die eine Aussage aufweichen, bis sie nichts mehr sagt",
-        "Behalte eine Einschränkung oder nenn die Tatsache.",
+        "Behalt höchstens eine Einschränkung.",
     ),
     "lazy_extreme": GermanEntry(
         "Absolute Behauptung",
@@ -240,8 +256,8 @@ RULES: dict[str, GermanEntry] = {
     "choppy_sentences": GermanEntry(
         "Abgehackte Sätze",
         "Meldet eine Reihe kurzer Hauptsätze ohne Verbindung im englischen Text",
-        "Verbinde die Sätze, die zusammengehören, mit einem Nebensatz, einem Relativsatz oder und. "
-        "Geviertstrich, Halbgeviertstrich und Semikolon bleiben verboten.",
+        "Verbinde zusammengehörige Sätze mit einem Nebensatz, einem Relativsatz oder mit der "
+        "englischen Konjunktion „and“.",
     ),
     "low_sentence_variance": GermanEntry(
         "Gleich lange Sätze",
@@ -251,7 +267,7 @@ RULES: dict[str, GermanEntry] = {
     "throat_clearing_idiom": GermanEntry(
         "Einleitende Wendung",
         "Meldet eine feste Einleitung ohne kurzes Satzmuster",
-        "Nenne den Sachverhalt direkt.",
+        "Nenn den Sachverhalt direkt.",
     ),
     "meta_commentary_idiom": GermanEntry(
         "Einschub zum Text",
@@ -266,7 +282,7 @@ RULES: dict[str, GermanEntry] = {
     "narrator_distance": GermanEntry(
         "Erzähler tritt zurück",
         "Streicht den Schritt, der das Thema kommentiert, statt es zu benennen",
-        "Nenn die Menschen oder sprich den Leser direkt an.",
+        "Nenn die Menschen, um die es geht.",
     ),
     "negative_listing": GermanEntry(
         "Bestimmung durch Verneinung",
@@ -276,7 +292,7 @@ RULES: dict[str, GermanEntry] = {
     "oversized_list": GermanEntry(
         "Liste zu lang zum Überfliegen",
         "Meldet eine Liste über der Höchstzahl, die standardmäßig bei 8 Punkten liegt",
-        "Kürz die Liste oder teil sie in Gruppen.",
+        "Teil die Liste in kleinere Gruppen.",
     ),
     "ste_phrasal_verb": GermanEntry(
         "Verb mit Partikel",
@@ -286,7 +302,7 @@ RULES: dict[str, GermanEntry] = {
     "ste_marketing_adjective": GermanEntry(
         "Werbewort",
         "Meldet Wörter wie effortless oder world-class und einen Superlativ ohne Messwert",
-        "Lösch das Wort oder nenn den Messwert, der die Aussage trägt.",
+        "Ersetz das Werbewort durch den Messwert, der die Aussage belegt.",
     ),
     "ste_nominalization": GermanEntry(
         "Handlung als Substantiv",
@@ -306,12 +322,12 @@ RULES: dict[str, GermanEntry] = {
     "ste_synonym_rotation": GermanEntry(
         "Eine Handlung, zwei Verben",
         "Meldet check und verify für dieselbe Handlung im selben Dokument",
-        "Nimm ein Verb und bleib dabei.",
+        "Verwende für dieselbe Handlung durchgehend dasselbe Verb.",
     ),
     "ste_dangling_conjunction": GermanEntry(
         "Aufzählung endet mit Konjunktion",
         "Meldet einen Punkt, der nach und, oder, aber oder noch abbricht",
-        "Vervollständige den Punkt oder verbinde ihn mit dem nächsten.",
+        "Vervollständige den Punkt.",
     ),
     "prose_semicolon": GermanEntry(
         "Semikolon im Text",
@@ -321,7 +337,7 @@ RULES: dict[str, GermanEntry] = {
     "passive_voice": GermanEntry(
         "Passiv versteckt den Handelnden",
         "Fragt nach dem Handelnden und einem aktiven Verb statt des Passivs",
-        "Nenn den Handelnden und nimm ein aktives Verb.",
+        "Schreib den Satz aktiv mit dem Handelnden als Subjekt.",
     ),
     "performative_emphasis": GermanEntry(
         "Gespielte Aufrichtigkeit",
@@ -331,7 +347,7 @@ RULES: dict[str, GermanEntry] = {
     "rhetorical_setup": GermanEntry(
         "Frage nur zum Beantworten",
         "Streicht die rhetorische Frage, die einen laufenden Punkt inszeniert",
-        "Streich die Frage und nenn die Aussage.",
+        "Ersetz die Frage durch die Aussage.",
     ),
     "telling_not_showing": GermanEntry(
         "Behaupten statt zeigen",
@@ -341,7 +357,7 @@ RULES: dict[str, GermanEntry] = {
     "three_item_list": GermanEntry(
         "Dreierrhythmus",
         "Gibt die Dreierreihe an einen Prüfer, weil drei Punkte echt oder ein Taktmuster sein können",
-        "Behalte die Dreierreihe nur, wenn es genau drei Punkte gibt.",
+        "Behalt die Dreierreihe nur, wenn es genau drei Punkte gibt.",
     ),
     "throat_clearing_opener": GermanEntry(
         "Aufwärmen vor dem Punkt",
@@ -371,7 +387,7 @@ RULES: dict[str, GermanEntry] = {
     "assert_in_loop": GermanEntry(
         "Assertion in einer Schleife",
         "Meldet eine Testschleife, deren erster Fehlschlag die übrigen Fälle verdeckt",
-        "Parametrisiere die Fälle oder prüf jeden Fall in einem eigenen subTest.",
+        "Prüf jeden Fall in einem eigenen subTest oder einem parametrisierten Test.",
     ),
     "hardcoded_name_presence": GermanEntry(
         "Test prüft einen festen Namen",
@@ -421,33 +437,35 @@ RULES: dict[str, GermanEntry] = {
     "comment_shape": GermanEntry(
         "Kommentar ohne erlaubte Form",
         "Meldet einen Kommentar, der länger als ein Satz oder 25 Wörter ist, den Code wiederholt oder keiner der sechs Begründungsformen entspricht",
-        "Schreib eine Zeile mit höchstens 25 Wörtern, die den Code nennt, ein kausales Wort wie because und den Grund außerhalb des Codes. Oder nutz NOTE neben redundant wirkendem Code, eine Quell-URL, einen Standard mit hence oder eine Ticketnummer.",
+        "Schreib eine Zeile mit höchstens 25 Wörtern: Code, because und Grund außerhalb des "
+        "Codes, oder NOTE, Quell-URL, Standard mit hence oder Ticketnummer.",
     ),
     "agent_marker_author": GermanEntry(
         "Arbeitsmarker mit KI-Agent als Autor",
         "Blockiert einen neuen TODO-, FIXME- oder HACK-Marker, der in Klammern einen KI-Agenten wie claude oder codex als Autor nennt",
-        "Entfern den Agentennamen aus dem Marker. Behalt TODO, FIXME oder HACK mit Doppelpunkt oder nenn den Menschen, dem die Arbeit gehört.",
+        "Entfern den Agentennamen samt Klammern aus dem Marker.",
     ),
     "deferred_work_comment": GermanEntry(
         "Arbeitsmarker ohne erlaubte Form",
         "Meldet einen TODO-, FIXME- oder HACK-Marker ohne Tag, Verb, Objekt und Zweck sowie jeden DONE-, XXX-, BUG- oder OPTIMIZE-Marker",
-        "Schreib TODO, FIXME oder HACK groß mit Doppelpunkt, dann ein großgeschriebenes Verb, ein benanntes Objekt und einen Zweck mit to oder so. FIXME nennt den Fehler, HACK nennt die Bedingung zum Entfernen.",
+        "Schreib den Marker als TODO, FIXME oder HACK mit Doppelpunkt, großgeschriebenem Verb, "
+        "benanntem Objekt und Zweck mit to oder so.",
     ),
     "wording_debt_lock": GermanEntry(
-        "Bestehende Wortlaut-Tests",
+        "Bestehende Tests prüfen Wortlaut",
         "Meldet bestehende Wortlaut-Tests, ohne Teständerungen zu blockieren",
-        "Lass unveränderte Wortlaut-Tests stehen. Prüfe das Verhalten, wenn du Assertions ergänzt oder änderst. "
-        "Der Full report listet jede Einheit unter units.",
+        "Prüf in neuen oder geänderten Assertions das Verhalten statt des Wortlauts.",
     ),
     "wording_test_gap": GermanEntry(
         "Testdatei nicht prüfbar",
         "Meldet eine Testdatei, die das Gate nicht lesen konnte, und zählt sie nicht als Wortlaut-Test",
-        "Prüf diese Datei von Hand auf Wortlaut-Assertions. Der nächste Scan zählt sie, sobald das Gate sie lesen kann.",
+        "Prüf diese Datei von Hand auf Wortlaut-Assertions.",
     ),
     "hard_coded_path": GermanEntry(
         "Fest verdrahteter Maschinenpfad",
         "Meldet einen festen Home-Pfad, einen Laufwerksbuchstaben oder einen lokalen Benutzernamen",
-        "Bau den Pfad aus einer berechneten Wurzel wie dem Projektverzeichnis, einem Temp-Verzeichnis oder dem Home-Lookup und häng nur repo-relative Teile an.",
+        "Bau den Pfad aus einer berechneten Wurzel wie Projektverzeichnis, Temp-Verzeichnis oder "
+        "Home-Lookup plus repo-relativen Teilen.",
     ),
     "hard_coded_system_path": GermanEntry(
         "Fest verdrahteter Systempfad",
@@ -463,7 +481,7 @@ RULES: dict[str, GermanEntry] = {
         "Kommentare, die das Gate nicht prüfen kann",
         "Vermerkt eine Code-Datei, deren Kommentare keine Grammatik lesen kann, sodass sie"
         " ungeprüft bleiben und nie blockieren",
-        "Nichts zu tun, die Kommentare dieser Datei bleiben ungeprüft.",
+        "Prüf die Kommentare dieser Datei von Hand.",
     ),
     "write_unproven": GermanEntry(
         "Payload, den das Gate nicht prüfen kann",
@@ -473,7 +491,8 @@ RULES: dict[str, GermanEntry] = {
     "wording_assertion": GermanEntry(
         "Test prüft Wortlaut",
         "Blockiert einen Test, dessen erwarteter Wert ein Satz ist, weil eine Textänderung ihn rot macht, obwohl der Code noch funktioniert",
-        "Prüf das Verhalten hinter dem Text, etwa ein Entscheidungsfeld, eine Regel-ID oder einen Exit-Code. Lösch den Test, wenn er nur Wortlaut prüft.",
+        "Prüf das Verhalten hinter dem Text, etwa ein Entscheidungsfeld, eine Regel-ID oder einen "
+        "Exit-Code.",
     ),
     "test_principle_citation": GermanEntry("Test ohne belegten Grundsatz", "Fordert ein Zitat aus dem Testleitfaden", "Zitiere den Leitfaden wörtlich."),
     "test_builds_repo": GermanEntry("Test baut ein Repository", "Blockiert Tests, die ein Git-Repository anlegen oder ändern",
@@ -483,17 +502,19 @@ RULES: dict[str, GermanEntry] = {
     "snapshot_assertion": GermanEntry(
         "Test vergleicht mit gespeicherter Kopie",
         "Meldet einen Test, der die Ausgabe mit einem Snapshot oder einer Golden-Datei vergleicht, ohne den Schreibvorgang zu blockieren",
-        "Prüf das wichtige Verhalten mit einem ausdrücklichen Erwartungswert und sieh die gespeicherte Kopie bei jeder Änderung durch.",
+        "Prüf das wichtige Verhalten mit einem ausdrücklichen Erwartungswert.",
     ),
     "wording_exception_match": GermanEntry(
         "Test prüft Fehlermeldung",
         "Blockiert einen Test, der Prosa in der Meldung einer Ausnahme oder Warnung abgleicht, weil eine Textänderung ihn rot macht, obwohl der Code noch funktioniert",
-        "Gib pytest.raises über check= eine Funktion mit, die die Felder der Ausnahme prüft, oder wirf einen genaueren Ausnahmetyp. Nutz bei unittest assertRaises und prüf die Felder der gefangenen Ausnahme.",
+        "Prüf die Felder oder den genauen Typ der Ausnahme statt ihres Meldungstexts, etwa mit "
+        "check= bei pytest.raises oder mit assertRaises.",
     ),
     "wording_log_assertion": GermanEntry(
         "Test prüft Logsatz",
         "Blockiert einen Test, der einen Satz aus mitgeschnittenen Logs erwartet, weil eine Textänderung ihn rot macht, obwohl das Logging noch funktioniert",
-        "Prüf Log-Level, Logger-Namen und die strukturierten Felder aus extra und lass den Meldungstext weg.",
+        "Prüf Log-Level, Logger-Namen und die strukturierten Felder aus extra statt des "
+        "Meldungstexts.",
     ),
     "literal_location": GermanEntry(
         "Test tippt Datei und Zeile ab",
@@ -503,7 +524,79 @@ RULES: dict[str, GermanEntry] = {
     "wording_ui_locator": GermanEntry(
         "Test sucht ein Element über seinen Text",
         "Blockiert einen UI-Test, der ein Element über sichtbare Prosa findet, etwa mit getByText oder contains, weil eine Textänderung ihn rot macht, obwohl die Seite noch funktioniert",
-        "Such das Element über eine Test-ID oder seine Rolle, etwa mit getByTestId oder getByRole, und lass den sichtbaren Text aus dem Locator heraus.",
+        "Such das Element über eine Test-ID oder seine Rolle statt über den sichtbaren Text, etwa "
+        "mit getByTestId oder getByRole.",
     ),
     **{rule.name: GermanEntry(*rule.german) for rule in german_rules.declared()},
+    "unconfirmed_directive": GermanEntry(
+        "Kommentar sieht wie ein Werkzeugschalter aus",
+        "Vermerkt einen kurzen Kommentar, der wie ein Werkzeugschalter aussieht,"
+        " den die Form nicht bestätigen kann, und blockiert nie",
+        "Lösch den Kommentar, wenn kein Werkzeug ihn liest.",
+    ),
+    "ste_paragraph_length": GermanEntry(
+        "Absatz über 6 Sätzen",
+        "Meldet einen Absatz über der Grenze von 6 Sätzen",
+        "Teil den Absatz in zwei Absätze.",
+    ),
+    "ste_contraction": GermanEntry(
+        "Verkürzte Form",
+        "Meldet eine verkürzte Form wie doesn't oder it's",
+        "Schreib die Wörter aus.",
+    ),
+    "ste_progressive_tense": GermanEntry(
+        "Verlaufsform",
+        "Meldet is, are, was oder were mit einem Verb auf -ing",
+        "Schreib die einfache Gegenwart oder die einfache Vergangenheit.",
+    ),
+    "ste_gerund_phrase": GermanEntry(
+        "Gerundium nach Präposition",
+        "Meldet eine Präposition mit einem Verb auf -ing und einem Objekt",
+        "Schreib ein Verb mit Subjekt statt der -ing-Form.",
+    ),
+    "doc_comment_size": GermanEntry(
+        "Doc-Kommentar zu lang",
+        "Blockiert einen Doc-Kommentar mit mehr als 4 Prosazeilen oder 100 Wörtern",
+        "Kürz den Doc-Kommentar auf 4 Prosazeilen und 100 Wörter.",
+    ),
+    "doc_sentence_length": GermanEntry(
+        "Doc-Satz über 25 Wörtern",
+        "Blockiert einen Satz im Doc-Kommentar mit mehr als 25 Wörtern",
+        "Teil den Satz in zwei Sätze.",
+    ),
+    "doc_paragraph_length": GermanEntry(
+        "Doc-Absatz über 6 Sätzen",
+        "Blockiert einen Absatz im Doc-Kommentar mit mehr als 6 Sätzen",
+        "Teil den Absatz in zwei Absätze.",
+    ),
+    "doc_contraction": GermanEntry(
+        "Verkürzte Form im Doc-Kommentar",
+        "Blockiert eine verkürzte Form wie doesn't im Doc-Kommentar",
+        "Schreib die Wörter aus.",
+    ),
+    "doc_progressive_tense": GermanEntry(
+        "Verlaufsform im Doc-Kommentar",
+        "Blockiert is, are, was oder were mit einem Verb auf -ing im Doc-Kommentar",
+        "Schreib die einfache Gegenwart oder die einfache Vergangenheit.",
+    ),
+    "doc_present_perfect": GermanEntry(
+        "Perfekt im Doc-Kommentar",
+        "Blockiert has, have oder had mit Partizip im Doc-Kommentar",
+        "Schreib die einfache Gegenwart oder die einfache Vergangenheit.",
+    ),
+    "doc_gerund_phrase": GermanEntry(
+        "Gerundium im Doc-Kommentar",
+        "Meldet eine Präposition mit einem Verb auf -ing und einem Objekt im Doc-Kommentar",
+        "Schreib ein Verb mit Subjekt statt der -ing-Form.",
+    ),
+}
+
+VARIANTS: dict[str, str] = {
+    "deferred_work_comment:fixme": (
+        "Nenn im Marker den Defekt, etwa FIXME: Guard the cache so a reload no longer crashes."
+    ),
+    "deferred_work_comment:hack": (
+        "Nenn im Marker die Bedingung, unter der er wegfällt, etwa HACK: Skip the cache check to "
+        "cut startup until version 2."
+    ),
 }

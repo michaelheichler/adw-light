@@ -7,8 +7,10 @@ import re
 
 try:
     from . import Hit, Rule, RuleSet, module_scopes, module_tree
+    from ..catalog_actions import action_text
     from ..test_units import PYTHON, RUST, Unit
 except ImportError:
+    from catalog_actions import action_text
     from test_rules import Hit, Rule, RuleSet, module_scopes, module_tree
     from test_units import PYTHON, RUST, Unit
 
@@ -23,12 +25,12 @@ _RUST_EXPECT_STMT_RE = re.compile(r"[^;]*\.expect_\w+[^;]*;", re.DOTALL)
 MOCKING_CONCRETE_CLASSES = Rule(
     "mocking_concrete_classes",
     "Mock built directly from a concrete class",
-    "Mock the interface or protocol instead of the concrete type.",
+    action_text("mocking_concrete_classes"),
 )
 INCOMPLETE_MOCK_CALL_VERIFICATION = Rule(
     "incomplete_mock_call_verification",
     "Mock call check skips the arguments",
-    "Check the exact arguments, such as with assert_called_once_with.",
+    action_text("incomplete_mock_call_verification"),
 )
 
 
@@ -71,7 +73,10 @@ def _spec_target(node: ast.Call) -> str | None:
     name = _call_name(node)
     tail = name.rsplit(".", 1)[-1]
     if tail in _MOCK_FACTORIES:
-        target = next((kw.value for kw in node.keywords if kw.arg in {"spec", "spec_set"}), None)
+        target = next(
+            (keyword.value for keyword in node.keywords if keyword.arg in {"spec", "spec_set"}),
+            None,
+        )
         if target is None and node.args:
             target = node.args[0]
         return ast.unparse(target) if isinstance(target, (ast.Name, ast.Attribute)) else None

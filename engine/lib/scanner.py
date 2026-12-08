@@ -10,10 +10,10 @@ from typing import NamedTuple, cast
 try:
     from . import doc_conventions, fixture_prose, language_index, language_layer, not_checked
     from . import program_output, reporting, scan_input
+    from .catalog_actions import action_text
     from .comment_rules import (
         COMMENT_RE,
         DEFERRED_TAG_RE,
-        DIRECTIVE_COMMENT_RE,
         HEADER_COMMENT_RE,
         READABILITY_RULES,
         is_readable_comment,
@@ -37,6 +37,7 @@ try:
         is_table_separator_row as _is_table_separator_row,
         RegionKind,
         _blank_keep_newlines,
+        _inline_code_gap,
         _mask_markup,
         _sniff_prose,
         _strip_english_hidden,
@@ -45,6 +46,7 @@ try:
         extract_regions,
         is_markdown,
         render_regions,
+        replace_inline_code,
     )
     from .brace_functions import long_brace_functions
     from .code_units import long_rows, merged_rows, unit_scan
@@ -65,10 +67,10 @@ except ImportError:
     import program_output
     import reporting
     import scan_input
+    from catalog_actions import action_text
     from comment_rules import (
         COMMENT_RE,
         DEFERRED_TAG_RE,
-        DIRECTIVE_COMMENT_RE,
         HEADER_COMMENT_RE,
         READABILITY_RULES,
         is_readable_comment,
@@ -97,6 +99,7 @@ except ImportError:
         is_table_separator_row as _is_table_separator_row,
         RegionKind,
         _blank_keep_newlines,
+        _inline_code_gap,
         _mask_markup,
         _sniff_prose,
         _strip_english_hidden,
@@ -105,6 +108,7 @@ except ImportError:
         extract_regions,
         is_markdown,
         render_regions,
+        replace_inline_code,
     )
     from brace_functions import long_brace_functions
     from code_units import long_rows, merged_rows, unit_scan
@@ -135,8 +139,6 @@ try:
         DASH_BREAK_RE,
         DECADE_APOS_RE,
         GERMAN_PUNCTUATION_RULES,
-        HTML_CODE_RE,
-        HTML_SCRIPT_STYLE_RE,
         ITS_APOS_RE,
         MINUS_AS_DASH_RE,
         PRONOUN_APOS_RE,
@@ -144,6 +146,7 @@ try:
         PROSE_DASH_RE,
         PROSE_SEMICOLON_RE,
         PUNCTUATION_RULES,
+        PunctuationInput,
         SHELL_IN_CONFIG_RE,
         SPACED_HYPHEN_RE,
         URL_RE,
@@ -197,8 +200,6 @@ except ImportError:
         DASH_BREAK_RE,
         DECADE_APOS_RE,
         GERMAN_PUNCTUATION_RULES,
-        HTML_CODE_RE,
-        HTML_SCRIPT_STYLE_RE,
         ITS_APOS_RE,
         MINUS_AS_DASH_RE,
         PRONOUN_APOS_RE,
@@ -206,6 +207,7 @@ except ImportError:
         PROSE_DASH_RE,
         PROSE_SEMICOLON_RE,
         PUNCTUATION_RULES,
+        PunctuationInput,
         SHELL_IN_CONFIG_RE,
         SPACED_HYPHEN_RE,
         URL_RE,
@@ -253,6 +255,10 @@ UNCERTAIN_KIND_EVENT = "kind_unknown"
 COMMENTS_UNCHECKED = "comments_unchecked"
 COMMENT_FAMILY = "comment"
 UNREAD_SYNTAX = "comment_syntax_unread"
+INLINE_GAP_REASONS = frozenset({
+    language_layer.LIBRARY_MISSING, language_layer.VERSION_MISMATCH,
+    language_layer.DOWNLOAD_FAILED, language_layer.PARSER_FAILED,
+})
 _noted_rows: set[tuple[str, str, str]] = set()
 type LedgerRoot = str | os.PathLike[str] | None
 
@@ -291,25 +297,31 @@ def _active_families(path: str, cfg: dict) -> frozenset[str]:
 
 
 def _python_tree(path: str, text: str) -> ast.Module | None:
-    if not path.lower().endswith(".py"):
+    if language_index.resolve(path).language != language_layer.PYTHON_NAME:
         return None
     try:
         return ast.parse(text)
     except (SyntaxError, MemoryError, RecursionError):
         return None
 
-def _unconditional_findings(context: _ScanContext, comment_text: str) -> list[dict]:
+def _unconditional_findings(context: _ScanContext, docs: doc_conventions.DocSource) -> list[dict]:
     findings = [
         finding_row("code", "suppression_escape_hatch", number,
                  "Craftsman suppression marker in " + context.path, line,
-                 "Remove the marker and fix the reported issue.")
-        for number, line in enumerate(context.lines, 1) if SUPPRESSION_MARKER_RE.search(line)
+                 action_text("suppression_escape_hatch"))
+        for number, line in enumerate(context.lines, 1) if _has_suppression_marker(context, line)
     ]
     if not context.code_file:
         return findings
     findings.extend(_file_length_findings(context.path, context.text))
-    findings.extend(doc_conventions.comment_findings(context, comment_text, scan_comment_contract, scan_all))
+    scans = doc_conventions.CommentScans(scan_comment_contract, scan_all)
+    findings.extend(doc_conventions.comment_findings(context, docs, scans))
     return findings
+
+
+def _has_suppression_marker(context: _ScanContext, line: str) -> bool:
+    marker_view = replace_inline_code(line, _inline_code_gap) if context.markdown else line
+    return SUPPRESSION_MARKER_RE.search(marker_view) is not None
 
 class _ScanContext(NamedTuple):
     path: str
@@ -353,6 +365,17 @@ class _LineSources(NamedTuple):
     comment: list[str]
     languages: list[str]
     paragraphs: list[ParagraphLanguage]
+
+
+class _LineFamilies(NamedTuple):
+    sources: _LineSources
+    colons: ColonCount | None
+
+
+class _ScanView(NamedTuple):
+    comment_source: str
+    hidden_ranges: tuple[tuple[int, int], ...]
+    document: bool
 
 
 def _template_free(path: str, text: str) -> str:
@@ -410,9 +433,8 @@ def _mask_hidden_ranges(text: str, hidden_ranges: tuple[tuple[int, int], ...]) -
     return "".join(visible)
 
 
-def _scan_line_families(
-    source_line: _SourceLine, sources: _LineSources, context: _ScanContext, colons: ColonCount | None,
-) -> list[dict]:
+def _scan_line_families(source_line: _SourceLine, families: _LineFamilies, context: _ScanContext) -> list[dict]:
+    sources, colons = families
     findings: list[dict] = []
     if "punctuation" in context.active_families:
         number = source_line.number
@@ -421,7 +443,8 @@ def _scan_line_families(
         if colons is not None and _markdown_heading(context, number):
             colons = None
         file_kind = _PunctuationFile(context.prose, context.config_file)
-        findings.extend(_scan_punctuation(source_line, scan_line, file_kind, language, colons))
+        punctuation = PunctuationInput(scan_line, file_kind, language, colons)
+        findings.extend(_scan_punctuation(source_line, punctuation))
     german = _line_or_blank(sources.languages, source_line.number) == GERMAN
     if "english" in context.active_families and context.prose and not german:
         scan_line = _line_or_blank(sources.english, source_line.number)
@@ -488,41 +511,63 @@ def scan_all(
         return []
     if program_output.exempt_tap(path, text):
         return program_output.tap_findings(path, text, lambda unit, body: scan_all(unit, body, config))
-    context = _scan_context(path, text, config)
+    return _context_findings(_scan_context(path, text, config), hidden_ranges, document=document)
+
+
+def _context_findings(
+    context: _ScanContext, hidden_ranges: tuple[tuple[int, int], ...], *, document: bool,
+) -> list[dict]:
+    path, text = context.path, context.text
     regions = extract_regions(path, text)
     source = CommentSource(path, text, regions, has_tag_regions(path, text))
     views = comment_views(source) if context.code_file else (comment_scan_source(source),)
-    findings = _view_findings(context, source, views[0], hidden_ranges, document)
+    scan_view = _ScanView(views[0], hidden_ranges, document)
+    findings = _view_findings(context, source, scan_view)
     for view in views[1:]:
-        findings = merged_findings(findings, _view_findings(context, source, view, hidden_ranges, document))
+        findings = merged_findings(findings, _view_findings(context, source, scan_view._replace(comment_source=view)))
     if context.code_file and "code" in context.active_families and not _is_exempt(path, context.config):
         findings.extend([] if program_output.exempt_output(path, text) else path_findings(path, text))
     findings = _without_unchecked_comments(context, findings, source)
     return _report_only_observed(context, _guessed_prose_observed(context, findings))
 
 
-def _comment_gap(context: _ScanContext, source: CommentSource) -> str:
+class _CommentGap(NamedTuple):
+    reason: str = ""
+    inline_only: bool = False
+
+
+NO_GAP = _CommentGap()
+
+
+def _comment_gap(context: _ScanContext, source: CommentSource) -> _CommentGap:
     if source.mixed:
-        return _pending_script(script_layer_reasons(source))
+        return _script_gap(script_layer_reasons(source))
     layered = language_layer.language_of(context.path)
     if layered is not None:
-        return _pending(language_layer.layer_for(context.path, layered, context.text).reason)
+        return _layer_gap(language_layer.layer_for(context.path, layered, context.text).reason)
     resolution = language_index.resolve(context.path, context.lines[0])
     if not resolution.language or resolution.kind is not language_index.Kind.CODE:
-        return ""
+        return NO_GAP
     spans = grammar_spans.comment_spans(resolution.language, context.text)
     if spans.reason in {language_layer.NO_GRAMMAR, language_layer.DOWNLOAD_PENDING}:
-        return spans.reason
+        return _CommentGap(spans.reason)
+    if spans.reason in INLINE_GAP_REASONS:
+        return _CommentGap(spans.reason, inline_only=True)
     unread = any(not is_readable_comment(_span_head(context, span)) for span in spans.comments)
-    return UNREAD_SYNTAX if unread else ""
+    return _CommentGap(UNREAD_SYNTAX) if unread else NO_GAP
 
 
-def _pending(reason: str) -> str:
-    return reason if reason == language_layer.DOWNLOAD_PENDING else ""
+def _layer_gap(reason: str) -> _CommentGap:
+    if reason == language_layer.DOWNLOAD_PENDING:
+        return _CommentGap(reason)
+    return _CommentGap(reason, inline_only=True) if reason in INLINE_GAP_REASONS else NO_GAP
 
 
-def _pending_script(reasons: frozenset[str]) -> str:
-    return language_layer.DOWNLOAD_PENDING if language_layer.DOWNLOAD_PENDING in reasons else ""
+def _script_gap(reasons: frozenset[str]) -> _CommentGap:
+    if language_layer.DOWNLOAD_PENDING in reasons:
+        return _CommentGap(language_layer.DOWNLOAD_PENDING)
+    inline = sorted(reasons & INLINE_GAP_REASONS)
+    return _CommentGap(inline[0], inline_only=True) if inline else NO_GAP
 
 
 def _span_head(context: _ScanContext, span: grammar_spans.Span) -> str:
@@ -532,15 +577,17 @@ def _span_head(context: _ScanContext, span: grammar_spans.Span) -> str:
 def _without_unchecked_comments(
     context: _ScanContext, findings: list[dict], source: CommentSource,
 ) -> list[dict]:
-    gap = _comment_gap(context, source) if context.code_file else ""
-    if not gap:
+    gap = _comment_gap(context, source) if context.code_file else NO_GAP
+    if not gap.reason:
         return findings
     row = {
         "event": COMMENTS_UNCHECKED, "outcome": Outcome.WOULD_BLOCK.value,
-        "rule": COMMENTS_UNCHECKED, "path": context.path, "reason": gap,
+        "rule": COMMENTS_UNCHECKED, "path": context.path, "reason": gap.reason,
     }
     key = (reporting.ledger_session_id(), COMMENTS_UNCHECKED, context.path)
     _append_once(key, row, context.config.get("ledger_root"))
+    if gap.inline_only:
+        return findings
     return [finding for finding in findings if finding["family"] != COMMENT_FAMILY]
 
 
@@ -593,13 +640,30 @@ def _colon_count(context: _ScanContext, document: bool) -> ColonCount | None:
     return ColonCount(limit if type(limit) is int and limit >= 0 else DEFAULTS["prose_colon_limit"])
 
 
-def _view_findings(
-    context: _ScanContext, source: CommentSource, comment_source: str, hidden_ranges: tuple[tuple[int, int], ...],
-    document: bool,
-) -> list[dict]:
-    findings = _unconditional_findings(context, comment_source)
+def _view_findings(context: _ScanContext, source: CommentSource, scan_view: _ScanView) -> list[dict]:
+    docs = doc_conventions.doc_source(context, scan_view.comment_source)
+    findings = _unconditional_findings(context, docs)
     if _is_exempt(context.path, context.config):
         return findings
+    masked = _masked_view(context, source, scan_view.hidden_ranges)
+    sources = _line_sources(context, masked, docs.source)
+    if "code" in context.active_families and context.code_file:
+        findings.extend(_scan_code_file(context, scan_view.comment_source))
+    colons = _colon_count(context, scan_view.document)
+    for number, line in enumerate(context.lines, 1):
+        source_line = _SourceLine(path=context.path, number=number, text=line)
+        findings.extend(_scan_line_families(source_line, _LineFamilies(sources, colons), context))
+    if colons is not None:
+        findings.extend(colons.findings())
+    findings.extend(_scan_document_families(context, masked, sources))
+    if context.code_file:
+        findings = shape_passed_removed(context.path, docs.source, context.text, findings)
+    return calibrated_findings(_with_languages(findings, sources.languages))
+
+
+def _masked_view(
+    context: _ScanContext, source: CommentSource, hidden_ranges: tuple[tuple[int, int], ...],
+) -> str:
     if source.mixed:
         masked = render_regions(context.text, source.regions, {RegionKind.VISIBLE_PROSE})
     else:
@@ -607,19 +671,7 @@ def _view_findings(
     masked = _mask_hidden_ranges(masked, hidden_ranges)
     if context.prose:
         masked = mask_double_quoted(masked)
-    sources = _line_sources(context, masked, comment_source)
-    if "code" in context.active_families and context.code_file:
-        findings.extend(_scan_code_file(context, comment_source))
-    colons = _colon_count(context, document)
-    for number, line in enumerate(context.lines, 1):
-        source_line = _SourceLine(path=context.path, number=number, text=line)
-        findings.extend(_scan_line_families(source_line, sources, context, colons))
-    if colons is not None:
-        findings.extend(colons.findings())
-    findings.extend(_scan_document_families(context, masked, sources))
-    if context.code_file:
-        findings = shape_passed_removed(context.path, comment_source, context.text, findings)
-    return calibrated_findings(_with_languages(findings, sources.languages))
+    return masked
 
 
 

@@ -9,10 +9,12 @@ from typing import NamedTuple
 
 try:
     from . import session_state
+    from .catalog_actions import notice_text
     from .imported_baseline import file_digest
     from .temp_copies import Cwd, source_key
 except ImportError:
     import session_state
+    from catalog_actions import notice_text
     from imported_baseline import file_digest
     from temp_copies import Cwd, source_key
 
@@ -21,10 +23,6 @@ MALFORMED_MARKER = "authored_temp.malformed-noticed"
 LEGACY_KEYS = ("authored_temp", "authored_temp_overflow")
 MAX_LINES = 200_000
 FULL_MARKER = "authored_temp.full-noticed"
-MALFORMED_NOTICE = (
-    "agent-discipline-watcher: {count} damaged lines in the scratch provenance file were skipped. "
-    "A copy of those temp files counts as imported."
-)
 
 
 class Authored(NamedTuple):
@@ -183,4 +181,4 @@ def take_malformed_notice(session_id: str, root: Cwd) -> str:
         os.close(os.open(directory / MALFORMED_MARKER, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
     except FileExistsError:
         return ""
-    return MALFORMED_NOTICE.format(count=malformed)
+    return notice_text("temp_malformed", count=malformed)

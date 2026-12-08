@@ -5,24 +5,42 @@ from collections.abc import Iterator
 from typing import NamedTuple
 
 try:
-    from .findings import finding_row
-    from .findings import spanning
-    from .markup import INLINE_CODE_RE
-    from .parataxis_lexicon import ABBREVIATIONS, ENGLISH, GERMAN as GERMAN_LEXICON, Lexicon
+    from . import parataxis_lexicon as boundaries
+    from .catalog_actions import action_text
+    from .findings import finding_row, spanning
+    from .markup import replace_inline_code
+    from .parataxis_lexicon import ABBREVIATIONS, ENGLISH, Lexicon
+    from .parataxis_lexicon import GERMAN as GERMAN_LEXICON
     from .prose_language import GERMAN
     from .prose_mask import is_tag_markup
-    from .prose_structure import LIST_ITEM_RE, Paragraph, ProseLine, _markdown_prose_lines, _source_line
+    from .prose_structure import (
+        LIST_ITEM_RE,
+        Paragraph,
+        ProseLine,
+        _markdown_prose_lines,
+        _source_line,
+    )
 except ImportError:
-    from findings import finding_row
-    from findings import spanning
-    from markup import INLINE_CODE_RE
-    from parataxis_lexicon import ABBREVIATIONS, ENGLISH, GERMAN as GERMAN_LEXICON, Lexicon
+    import parataxis_lexicon
+    from catalog_actions import action_text
+    from findings import finding_row, spanning
+    from markup import replace_inline_code
+    from parataxis_lexicon import ABBREVIATIONS, ENGLISH, Lexicon
+    from parataxis_lexicon import GERMAN as GERMAN_LEXICON
     from prose_language import GERMAN
     from prose_mask import is_tag_markup
-    from prose_structure import LIST_ITEM_RE, Paragraph, ProseLine, _markdown_prose_lines, _source_line
+    from prose_structure import (
+        LIST_ITEM_RE,
+        Paragraph,
+        ProseLine,
+        _markdown_prose_lines,
+        _source_line,
+    )
+
+    boundaries = parataxis_lexicon
 
 FAMILY = "english"
-SENTENCE_BREAK_RE = re.compile(r"(?<=[.!?])\s+(?=[A-ZÄÖÜ])")
+SENTENCE_BREAK_RE = re.compile(rf"(?<=[.!?])\s+(?=[A-ZÄÖÜ])|{boundaries.DIGIT_BREAK}")
 WORD_RE = re.compile(r"[^\W_]+(?:['’][^\W_]+)*")
 OPENING_MARKS = "([{\"'" + chr(0x201E) + chr(0x201C) + chr(0xBB)
 MAX_INITIAL_LETTERS = 2
@@ -32,13 +50,7 @@ JOINING_MARK_RE = re.compile(r"[,;()\[\]\"/" + QUOTE_AND_DASH + r"]|\.\.|\.(?!\d
 CODE_LETTER = "c"
 INDENTED_BLOCK = 2
 MIN_LOWERCASE_WORDS = 2
-ACTION = (
-    "Join the sentences that belong together. Use a subordinate clause (because, when, so that, after), "
-    "a relative clause (which, who), an apposition, a participle phrase, or and or but. "
-    "Em dashes, en dashes, and semicolons stay banned, so a comma or a conjunction does the joining. "
-    "Example: 'The hook reads the file. It checks every rule.' becomes "
-    "'The hook reads the file and checks every rule.'"
-)
+ACTION = action_text("choppy_sentences")
 
 
 class Thresholds(NamedTuple):
@@ -141,12 +153,12 @@ def ends_sentence(before: str, lexicon: Lexicon) -> bool:
     return not (_initials(token) or token.lower() in ABBREVIATIONS)
 
 
-def _code_as_word(match: re.Match[str]) -> str:
-    return CODE_LETTER * len(match.group(0))
+def _code_as_word(code: str) -> str:
+    return CODE_LETTER * len(code)
 
 
-def _code_as_capital(match: re.Match[str]) -> str:
-    return CODE_LETTER.upper() * len(match.group(0))
+def _code_as_capital(code: str) -> str:
+    return CODE_LETTER.upper() * len(code)
 
 
 class _Joined(NamedTuple):
@@ -166,15 +178,26 @@ def paragraph_sentences(paragraph: Paragraph, lexicon: Lexicon) -> list[Sentence
         offsets.append((size, number))
         size += len(line) + 1
     original = " ".join(line for _number, line in paragraph)
-    joined = _Joined(offsets, INLINE_CODE_RE.sub(_code_as_word, original), original)
+    joined = _Joined(offsets, replace_inline_code(original, _code_as_word), original)
     found, start = [], 0
-    for boundary in SENTENCE_BREAK_RE.finditer(INLINE_CODE_RE.sub(_code_as_capital, original)):
-        if ends_sentence(joined.prose[start:boundary.start()], lexicon):
+    masked = replace_inline_code(original, _code_as_capital)
+    for boundary in boundaries.sentence_breaks(SENTENCE_BREAK_RE, masked):
+        tail = _last_token_start(joined.prose, start, boundary.start())
+        if ends_sentence(joined.prose[tail:boundary.start()], lexicon):
             found.append(joined.sentence(start, boundary.start()))
             start = boundary.end()
     if joined.prose[start:].strip():
         found.append(joined.sentence(start, len(original)))
     return found
+
+
+def _last_token_start(prose: str, start: int, end: int) -> int:
+    position = max(start, end - 1)
+    while position > start and prose[position - 1].isspace():
+        position -= 1
+    while position > start and not prose[position - 1].isspace():
+        position -= 1
+    return position
 
 
 def _skipped_block(block: list[str]) -> bool:

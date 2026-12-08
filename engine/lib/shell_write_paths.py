@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import re
 from pathlib import Path
+from typing import NamedTuple
 
 try:
     from .config import MAX_PROJECT_CONFIG_BYTES
@@ -14,7 +15,9 @@ try:
     from .shell_parse import LiteralWrite, _bare, _journal_words, _redirect_paths, command_expansions, line_segments, literal_writes, write_targets
     from .shell_self_protection import _is_mutating, _segment_cwds, _session_path
     from .shell_text import _closing_paren, shell_tokens
-    from .shell_test_targets import OUTER_START, Scope, gated_paths
+    from .shell_test_targets import (
+        OUTER_START, GateOptions, Scope, gated_paths, python_payload_paths,
+    )
     from .temp_scope import command_targets, joined_paths, landing_directories, trusted_directory
     from .write_shape import shaped_write_findings
     from .write_targets import generated_paths, protected_mutation_targets
@@ -28,7 +31,9 @@ except ImportError:
     from shell_parse import LiteralWrite, _bare, _journal_words, _redirect_paths, command_expansions, line_segments, literal_writes, write_targets
     from shell_self_protection import _is_mutating, _segment_cwds, _session_path
     from shell_text import _closing_paren, shell_tokens
-    from shell_test_targets import OUTER_START, Scope, gated_paths
+    from shell_test_targets import (
+        OUTER_START, GateOptions, Scope, gated_paths, python_payload_paths,
+    )
     from temp_scope import command_targets, joined_paths, landing_directories, trusted_directory
     from write_shape import shaped_write_findings
     from write_targets import generated_paths, protected_mutation_targets
@@ -36,12 +41,21 @@ except ImportError:
 REDIRECT_HEAD_RE = re.compile(r"\d*(?:>>|>\||<>|>)[ \t]*")
 WORD_TAIL_RE = re.compile(r"[^\s;&|()<>]*")
 
-def target_findings(command: str, config: dict | None = None, home: str | os.PathLike[str] | None = None, cwd: str | os.PathLike[str] | None = None) -> list[dict]:
+class _LiteralContext(NamedTuple):
+    command: str
+    cwd: Path
+    home: str | os.PathLike[str] | None
+    single_write: bool
+
+
+def target_findings(
+    command: str, config: dict | None = None, cwd: str | os.PathLike[str] | None = None,
+) -> list[dict]:
     if not command or authorized(config):
         return []
     findings = []
-    for path, text in _protected_shell_targets(command, home, Path(cwd or ".").absolute()).items():
-        for finding in path_findings(path, config, home, text, cwd=cwd):
+    for path, text in _protected_shell_targets(command, None, Path(cwd or ".").absolute()).items():
+        for finding in path_findings(path, config, None, text, cwd=cwd):
             item = dict(finding)
             item["path"] = path
             findings.append(item)
@@ -56,7 +70,8 @@ def _protected_shell_targets(command: str, home: str | os.PathLike[str] | None, 
         if _is_mutating(segment):
             paths.update(_session_path(path, folder) for path in protected_mutation_targets(segment, local))
         paths.update(imported_config_targets(segment, local, folder, cwd))
-    named = gated_paths(command, Scope(cwd, OUTER_START, outer=True), landed=True)
+    paths.update(_session_path(path, cwd) for path in python_payload_paths(command, cwd))
+    named = gated_paths(command, Scope(cwd, OUTER_START, outer=True), GateOptions(landed=True))
     for path in named:
         anchored = _session_path(path, cwd)
         if _config_destination(anchored, home, cwd) is not None:
@@ -69,16 +84,25 @@ def _protected_shell_targets(command: str, home: str | os.PathLike[str] | None, 
 
 def _literal_protected_writes(command: str, home: str | os.PathLike[str] | None, cwd: Path) -> dict[str, str | None]:
     writes = literal_writes(command)
-    targets = {}
+    context = _LiteralContext(command, cwd, home, single_write=len(writes) == 1)
+    targets: dict[str, str | None] = {}
     for write in writes:
-        for path in command_targets(write.path, command, cwd):
-            anchored = _session_path(path, cwd)
-            resolved = _config_destination(anchored, home, cwd)
-            if resolved is not None:
-                targets[anchored] = _project_literal_config(command, cwd, resolved, write) if len(writes) == 1 else None
-            else:
-                targets[anchored] = write.text
+        targets.update(_write_destinations(write, context))
     return targets
+
+
+def _write_destinations(write: LiteralWrite, context: _LiteralContext) -> dict[str, str | None]:
+    destinations: dict[str, str | None] = {}
+    for path in command_targets(write.path, context.command, context.cwd):
+        anchored = _session_path(path, context.cwd)
+        resolved = _config_destination(anchored, context.home, context.cwd)
+        config_text = None if resolved is None else _config_text(resolved, write, context)
+        destinations[anchored] = write.text if resolved is None else config_text
+    return destinations
+
+
+def _config_text(resolved: Path, write: LiteralWrite, context: _LiteralContext) -> str | None:
+    return _project_literal_config(context, resolved, write) if context.single_write else None
 
 
 def _config_destination(path: str, home: str | os.PathLike[str] | None, cwd: Path) -> Path | None:
@@ -92,9 +116,11 @@ def _config_destination(path: str, home: str | os.PathLike[str] | None, cwd: Pat
     return resolved if is_config_target(literal, resolved, cwd) else None
 
 
-def _project_literal_config(command: str, cwd: Path, path: Path, write: LiteralWrite) -> str | None:
-    segments = line_segments(command)
-    if len(segments) == 2 and trusted_directory(command, cwd) is not None:
+def _project_literal_config(
+    context: _LiteralContext, path: Path, write: LiteralWrite,
+) -> str | None:
+    segments = line_segments(context.command)
+    if len(segments) == 2 and trusted_directory(context.command, context.cwd) is not None:
         segments = segments[1:]
     if len(segments) != 1 or len(segments[0]) < 3:
         return None

@@ -10,6 +10,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "engine"))
 from lib import config, config_seal, configure_policy, git_port
+from lib.catalog_actions import notice_text
 from lib.hookio import stop_block
 from lib.state_recovery import atomic_write
 
@@ -106,7 +107,7 @@ def _owner_change(arguments: str, settings: dict) -> dict[str, object] | None:
     return {key: configure_policy.owner_value(key, value)}
 
 
-def changes(arguments, settings, now):
+def changes(arguments, settings, now) -> dict[str, object]:
     if not isinstance(arguments, str):
         raise ValueError(USAGE)
     if arguments.startswith("contract "):
@@ -116,12 +117,12 @@ def changes(arguments, settings, now):
     if match := WINDOW.fullmatch(arguments):
         seconds = int(match[1]) * (60 if match[2] == "m" else 3600)
         if seconds > 8 * 3600:
-            raise ValueError("A tests window lasts at most eight hours.")
+            raise ValueError(notice_text("config_tests_window"))
         return {"tests_allow_until": int(now) + seconds}
     if match := RULE.fullmatch(arguments):
         name, state = match.groups()
         if name in config.RETIRED_RULES or name in config.FIXED_OBSERVE_RULES:
-            raise ValueError("This rule has no editable gate.")
+            raise ValueError(notice_text("config_no_rule_gate"))
         configure_policy.validate_policy_values({"rule_gates": {name: state}})
         return {"rule_gates": {**settings.get("rule_gates", {}), name: state}}
     if (owner := _owner_change(arguments, settings)) is not None:
@@ -131,7 +132,7 @@ def changes(arguments, settings, now):
 
 def _config_target(cwd: object) -> Path:
     if not isinstance(cwd, str) or not Path(cwd).is_absolute() or not Path(cwd).is_dir():
-        raise ValueError("The hook needs the current project folder.")
+        raise ValueError(notice_text("config_no_project"))
     path = config.project_config_path(cwd)
     if not path.exists():
         root = git_port.view().toplevel(Path(cwd)) or path.parent
@@ -155,10 +156,10 @@ def show(arguments: str, cwd: object) -> str | None:
     path = _config_target(cwd)
     settings = config.load_project_config(path).settings
     lines = [f"{key}: {_shown_value(settings.get(key, config.DEFAULTS[key]))}" for key in keys]
-    return "\n".join([f"ADW Lite config at {path}:", *lines])
+    return "\n".join([notice_text("config_header", path=path), *lines])
 
 
-def apply(arguments, cwd, now):
+def apply(arguments, cwd, now) -> Path:
     path = _config_target(cwd)
     descriptor = os.open(path.parent, os.O_RDONLY)
     try:
@@ -167,7 +168,7 @@ def apply(arguments, cwd, now):
         values = changes(arguments, config.flatten_settings(base), now)
         content = json.dumps({**base, **values}, indent=2) + "\n"
         if len(content.encode()) > config.MAX_PROJECT_CONFIG_BYTES:
-            raise ValueError("Project config exceeds the size limit.")
+            raise ValueError(notice_text("config_size_reply"))
         atomic_write(path, content)
         config_seal.store(path, content.encode())
     finally:
@@ -184,7 +185,7 @@ def _updated(event: str, payload: object) -> dict:
     cwd = payload.get("cwd")
     if (shown := show(args, cwd)) is not None:
         return stop_block(shown)
-    return stop_block(f"ADW Lite updated {apply(args, cwd, time.time())}.")
+    return stop_block(notice_text("config_updated", changes=apply(args, cwd, time.time())))
 
 
 def respond(event: str, payload: object) -> tuple[dict, int]:
@@ -194,7 +195,7 @@ def respond(event: str, payload: object) -> tuple[dict, int]:
         return stop_block(str(exc) or USAGE), REFUSED_STATUS
     except Exception as exc:
         failure = type(exc).__name__
-        return stop_block(f"ADW Lite could not run the config command ({failure})."), REFUSED_STATUS
+        return stop_block(notice_text("config_command_failed", failure=failure)), REFUSED_STATUS
 
 
 def main(event: str) -> dict:

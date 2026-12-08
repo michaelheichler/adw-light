@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from lib import session_state
+from lib.catalog_actions import notice_text
 from lib.config import StorageRoots
 from lib.hookio import (
     PARSE_FAILURE, UNREADABLE_PAYLOAD, advise, allow, claude_pretool_response, config_failure, deny, payload_failure,
@@ -178,13 +179,8 @@ def _backoff_response(context: McpRunContext, turn_id: str) -> dict:
     if active is None:
         return allow()
     count, deadline = active
-    noun = "failure" if count == 1 else "failures"
     remaining = math.ceil(deadline - current_time)
-    message = (
-        f"MCP server {server} had {count} {noun} "
-        f"and stays in backoff for {remaining} more seconds. "
-        "The call runs, so check the provider before you rely on its result."
-    )
+    message = notice_text("mcp_backoff", server=server, count=count, remaining=remaining)
     _record_backoff(context, server, turn_id)
     return advise(message, PRE_TOOL_EVENT)
 

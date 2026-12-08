@@ -9,6 +9,7 @@ from typing import Iterator
 
 try:
     from . import language_index
+    from .catalog_actions import action_text
     from .command_words import SHELL_BUILTINS, SHELL_TOOLS
     from .language_policy import LanguageName
     from .language_units import named_test_path
@@ -20,6 +21,7 @@ try:
     from .temp_mirror import TEMP_ROOTS, literal_prefix, mirrored_temp
 except ImportError:
     import language_index
+    from catalog_actions import action_text
     from command_words import SHELL_BUILTINS, SHELL_TOOLS
     from language_policy import LanguageName
     from language_units import named_test_path
@@ -32,7 +34,7 @@ except ImportError:
 
 RULE = "hard_coded_path"
 SYSTEM_RULE = "hard_coded_system_path"
-ACTION = "Build the path from a computed root such as the project root, a temp directory, or the home lookup, and join only repo-relative pieces."
+ACTION = action_text(RULE)
 MACHINE_ROOTS = (
     "Users", "home", "root", "tmp", "private", "var", "opt", "srv", "mnt", "media",
     "Volumes", "Applications", "Library", "usr", "etc", "nix/store",

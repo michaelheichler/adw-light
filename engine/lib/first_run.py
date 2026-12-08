@@ -10,16 +10,19 @@ import time
 from collections.abc import Iterable, Iterator
 from itertools import islice
 from pathlib import Path, PurePosixPath
+from typing import TypeGuard
 
 try:
-    from . import config_roots, git_port
+    from . import config_roots, git_port, language_index, linguist_update
     from .git_errors import GitPortError
-    from .language_layer import PYTHON, REQUIREMENTS, grammar_name, grammar_names, language_of, pins
+    from .language_layer import REQUIREMENTS, grammar_name, grammar_names, language_of, pins
 except ImportError:
     import config_roots
     import git_port
+    import language_index
+    import linguist_update
     from git_errors import GitPortError
-    from language_layer import PYTHON, REQUIREMENTS, grammar_name, grammar_names, language_of, pins
+    from language_layer import REQUIREMENTS, grammar_name, grammar_names, language_of, pins
 
 PLUGIN_ROOT_ENV = "CLAUDE_PLUGIN_ROOT"
 PYTHON_ENV = "ADW_PYTHON"
@@ -28,6 +31,12 @@ LOCK_NAME = "setup.lock"
 LOG_NAME = "setup.log"
 FETCHER = Path(__file__).with_name("grammar_fetch.py")
 ENTRY = Path(__file__).resolve().parents[1] / "setup_env.py"
+LINGUIST_ENTRY = Path(__file__).resolve().parents[1] / "linguist_env.py"
+LINGUIST_SECONDS = 180
+LINGUIST_NOT_DUE = "not_due"
+LINGUIST_CHECKED = "checked"
+LINGUIST_FAILED = "failed"
+LINGUIST_ATTEMPT_KEY = "linguist_ts"
 PYTHON_FLOOR = (3, 11)
 PYTHON_NAMES = ("python3", *(f"python3.{minor}" for minor in range(11, 21)))
 PYTHON_DIRS = ("/opt/homebrew/bin", "/usr/local/bin", "/usr/bin")
@@ -47,6 +56,9 @@ SOURCE = "source"
 VERSION_PROBE = "import sys; print(sys.version_info[0], sys.version_info[1])"
 TEXT_FIELDS = ("status", "reason", "python", "version", "build")
 LIST_FIELDS = ("grammars", "requested", "fetched")
+SETUP_ROW_FIELDS = (
+    "status", "reason", "python", "version", "build", "requested", "fetched", "linguist",
+)
 GRAMMAR_NAMES = grammar_names()
 
 
@@ -72,13 +84,17 @@ def _walked_file_names(project: Path) -> Iterator[str]:
     pending = [project]
     seen = 0
     while pending and seen < SCAN_LIMIT:
-        for entry in _entries(pending.pop()):
-            seen += 1
-            if entry.is_dir(follow_symlinks=False):
-                if entry.name != GIT_DATA_DIR:
-                    pending.append(Path(entry.path))
-            else:
-                yield entry.name
+        entries = _entries(pending.pop())
+        seen += len(entries)
+        pending.extend(_subfolders(entries))
+        yield from (entry.name for entry in entries if not entry.is_dir(follow_symlinks=False))
+
+
+def _subfolders(entries: list[os.DirEntry[str]]) -> list[Path]:
+    return [
+        Path(entry.path) for entry in entries
+        if entry.is_dir(follow_symlinks=False) and entry.name != GIT_DATA_DIR
+    ]
 
 
 def _entries(folder: Path) -> list[os.DirEntry[str]]:
@@ -91,7 +107,7 @@ def _entries(folder: Path) -> list[os.DirEntry[str]]:
 
 def grammar_languages(projects: Iterable[Path]) -> tuple[str, ...]:
     languages = {language for project in projects for language in project_languages(project)}
-    return tuple(sorted(languages - {PYTHON}))
+    return tuple(sorted(languages))
 
 
 def python_candidates(environment: dict[str, str] | None = None) -> tuple[str, ...]:
@@ -137,11 +153,14 @@ def read_record() -> dict:
 def valid_record(record: dict) -> bool:
     texts = all(isinstance(record.get(key, ""), str) for key in TEXT_FIELDS)
     lists = all(_text_list(record.get(key, [])) for key in LIST_FIELDS)
-    stamp = record.get("ts", 0)
-    timed = isinstance(stamp, (int, float)) and not isinstance(stamp, bool)
+    timed = _is_timestamp(record.get("ts", 0))
     pinned = _text_map(record.get("pins", {}))
     versioned = record.get("status") != READY or bool(record.get("version"))
     return texts and lists and timed and pinned and versioned
+
+
+def _is_timestamp(value: object) -> TypeGuard[float]:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
 def _text_list(value: object) -> bool:
@@ -183,12 +202,29 @@ def _recent(stamp: object) -> bool:
     return isinstance(stamp, (int, float)) and time.time() - stamp < RETRY_SECONDS
 
 
+def linguist_stamp() -> Path:
+    return linguist_update.stamp_path(language_index.linguist_cache())
+
+
+def is_linguist_check_due(record: dict) -> bool:
+    return environment_ready(record) and _is_linguist_due(record, time.time())
+
+
+def _is_linguist_due(record: dict, now: float) -> bool:
+    attempted_at = record.get(LINGUIST_ATTEMPT_KEY)
+    attempt_is_recent = (
+        _is_timestamp(attempted_at) and linguist_update.is_recent_check(attempted_at, now)
+    )
+    return not attempt_is_recent and linguist_update.update_due(linguist_stamp(), now)
+
+
 def start(project: Path | None, environment: dict[str, str] | None = None) -> bool:
     env = os.environ if environment is None else environment
     if not env.get(PLUGIN_ROOT_ENV, "").strip():
         return False
     projects = [project] if project is not None else []
-    if not setup_due(projects):
+    record = read_record()
+    if not (setup_due(projects, record) or is_linguist_check_due(record)):
         return False
     command = [sys.executable, "-I", "-S", "-B", str(ENTRY)]
     command += [argument for item in projects for argument in ("--project", str(item))]
@@ -302,8 +338,13 @@ def build_environment() -> dict:
     return {"status": READY, "python": python, "version": f"{version[0]}.{version[1]}", "build": build, "grammars": []}
 
 
+def environment_site(record: dict) -> Path:
+    library = config_roots.language_environment() / "lib"
+    return library / f"python{record['version']}" / "site-packages"
+
+
 def fetch_grammars(record: dict, languages: Iterable[str]) -> list[str]:
-    site = config_roots.language_environment() / "lib" / f"python{record['version']}" / "site-packages"
+    site = environment_site(record)
     cache = config_roots.grammar_cache_root()
     fetched = []
     for language in languages:
@@ -332,7 +373,23 @@ def setup(projects: Iterable[Path], languages: Iterable[str] = ()) -> dict:
     record["requested"] = requested
     record["fetched"] = fetched
     record["grammars"] = sorted({*record.get("grammars", []), *fetched})
+    attempted_at = time.time()
+    record["linguist"] = check_linguist(record, attempted_at)
+    if record["linguist"] != LINGUIST_NOT_DUE:
+        record[LINGUIST_ATTEMPT_KEY] = attempted_at
     return record
+
+
+def check_linguist(record: dict, now: float) -> str:
+    if not _is_linguist_due(record, now):
+        return LINGUIST_NOT_DUE
+    try:
+        linguist_update.try_mark_checked(linguist_stamp(), now)
+    except OSError:
+        return LINGUIST_FAILED
+    command = [str(environment_python()), "-I", "-S", "-B", str(LINGUIST_ENTRY),
+               str(language_index.linguist_cache()), str(environment_site(record))]
+    return LINGUIST_CHECKED if _run(command, LINGUIST_SECONDS) else LINGUIST_FAILED
 
 
 def log_setup(record: dict) -> None:
@@ -340,7 +397,7 @@ def log_setup(record: dict) -> None:
         from . import reporting
     except ImportError:
         import reporting
-    row = {key: record.get(key) for key in ("status", "reason", "python", "version", "build", "requested", "fetched")}
+    row = {key: record.get(key) for key in SETUP_ROW_FIELDS}
     try:
         reporting.append_row({"ts": reporting.now_iso(), "hook": "first_run_setup", "event": "setup", **row})
     except Exception as error:

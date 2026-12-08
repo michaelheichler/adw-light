@@ -1,5 +1,22 @@
 {
   "max_words": 25,
+  "switch_state_words": [
+    "ignore", "disable", "enable", "restore", "suppress", "off", "on", "skip", "capture",
+    "true", "false", "strict", "weak", "basic", "standard", "all", "start", "stop", "begin", "end",
+    "next", "line", "file", "once", "global", "no", "cover", "branch", "split", "local"
+  ],
+  "switch_compound_verbs": ["ignore", "disable", "enable", "restore", "suppress", "skip", "capture"],
+  "switch_bare_words": ["noqa", "nolint", "nolintnextline", "nolintbegin", "nolintend", "nosec", "nosemgrep", "nopmd", "nosonar", "fallthrough"],
+  "switch_non_tool_tags": ["NOTE"],
+  "switch_residual_patterns": {
+    "section_title": "MARK:[ \\t]*+(?:-[ \\t]*+)?(?=.{1,40}$)[A-Z][\\w /-]*+",
+    "allowlisted_secret": "(?i:pragma:[ \\t]++allowlist[ \\t]++(?:nextline-)?secret)",
+    "docker_parser": "(?i:syntax=\\S++|escape=[\\\\`]|check=[\\w=,;]++)",
+    "shell_assignments": "(?i:(?:shellcheck|hadolint(?:[ \\t]++global)?)(?:[ \\t]++[a-z][a-z-]*+=\\S++)++)",
+    "watcher_marker": "(?:<<<|(?:>>>|<<<)[ \\t]*+agent-discipline-watcher(?:[ \\t]*+(?:>>>|<<<))?)",
+    "mypy_errors": "(?i:mypy:[ \\t]*+ignore-errors)",
+    "ruby_literal": "(?i:shareable_constant_value:[ \\t]*+literal)"
+  },
   "causal_links": [
     "because",
     "since",
@@ -238,5 +255,36 @@
     "once",
     "after",
     "when"
-  ]
+  ],
+  "doc_markers": [
+    "/**",
+    "///",
+    "//!",
+    "/*!"
+  ],
+  "doc_marker_exclusions": [
+    "/**/",
+    "////"
+  ],
+  "doc_declaration_suffixes": [
+    "declaration",
+    "definition",
+    "item",
+    "signature",
+    "specifier",
+    "_spec",
+    "elem"
+  ],
+  "doc_skip_sibling_marks": [
+    "comment",
+    "attribute",
+    "annotation",
+    "decorator"
+  ],
+  "doc_limits": {
+    "prose_lines": 4,
+    "words": 100,
+    "sentence_words": 25,
+    "paragraph_sentences": 6
+  }
 }

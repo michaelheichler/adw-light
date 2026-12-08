@@ -9,9 +9,9 @@ from enum import StrEnum
 from typing import NamedTuple
 
 try:
-    from .comment_rules import DIRECTIVE_COMMENT_RE, HEADER_COMMENT_RE
+    from .comment_directives import HEADER_COMMENT_RE, is_pure_switch
 except ImportError:
-    from comment_rules import DIRECTIVE_COMMENT_RE, HEADER_COMMENT_RE
+    from comment_directives import HEADER_COMMENT_RE, is_pure_switch
 
 
 class Kind(StrEnum):
@@ -81,7 +81,7 @@ def comment_kind(text: str, start: int) -> Kind:
     body = COMMENT_MARKER_RE.sub("", stripped)
     if start == 0 and stripped.startswith("#!"):
         return Kind.DIRECTIVE
-    if DIRECTIVE_COMMENT_RE.match(stripped) or HEADER_COMMENT_RE.search(body):
+    if is_pure_switch(stripped) or HEADER_COMMENT_RE.search(body):
         return Kind.DIRECTIVE
     if stripped.startswith(BLOCK_OPENERS) or "\n" in stripped:
         return Kind.BLOCK_COMMENT

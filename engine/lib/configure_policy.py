@@ -7,10 +7,12 @@ from typing import NamedTuple
 
 try:
     from . import config, language_index, prose_language
+    from .catalog_actions import notice_text
 except ImportError:
     import config
     import language_index
     import prose_language
+    from catalog_actions import notice_text
 
 MAX_CWD_CHARS = 4096
 MAX_VALUE_STRING_CHARS = 4096
@@ -64,23 +66,24 @@ class LoadedPolicy(NamedTuple):
 
 def bounded_text(value: object, field: str, limit: int = MAX_VALUE_STRING_CHARS) -> str:
     if type(value) is not str:
-        raise ConfigureError("invalid_value", f"{field} must be a string")
+        raise ConfigureError("invalid_value", notice_text("config_not_string", field=field))
     if not value or len(value) > limit:
-        raise ConfigureError("invalid_value", f"{field} has an invalid length")
+        message = notice_text("config_bad_length", field=field, limit=limit)
+        raise ConfigureError("invalid_value", message)
     if any(ord(char) < 32 or ord(char) == 127 for char in value):
-        raise ConfigureError("invalid_value", f"{field} contains a control character")
+        raise ConfigureError("invalid_value", notice_text("config_control_char", field=field))
     return value
 
 
 def mapping(value: object, field: str) -> dict[str, object]:
     if type(value) is not dict:
-        raise ConfigureError("invalid_value", f"{field} must be an object")
+        raise ConfigureError("invalid_value", notice_text("config_not_object", field=field))
     if len(value) > MAX_MAPPING_ITEMS:
-        raise ConfigureError("invalid_value", f"{field} has too many entries")
+        raise ConfigureError("invalid_value", notice_text("config_too_many", field=field))
     result: dict[str, object] = {}
     for key, item in value.items():
         if type(key) is not str:
-            raise ConfigureError("invalid_value", f"{field} has a non-string key")
+            raise ConfigureError("invalid_value", notice_text("config_non_string_key", field=field))
         bounded_text(key, f"{field} key")
         result[key] = item
     return result
@@ -88,14 +91,15 @@ def mapping(value: object, field: str) -> dict[str, object]:
 
 def string_list(value: object, field: str) -> list[str]:
     if type(value) is not list or len(value) > MAX_LIST_ITEMS:
-        raise ConfigureError("invalid_value", f"{field} must be a bounded list")
+        raise ConfigureError("invalid_value", notice_text("config_not_list", field=field))
     return [bounded_text(item, f"{field} entry") for item in value]
 
 
 def _family_booleans(values: dict[str, object], field: str) -> None:
     for family in LEGACY_FAMILY_KEYS:
         if family in values and type(values[family]) is not bool:
-            raise ConfigureError("invalid_value", f"{field}.{family} must be a JSON boolean")
+            message = notice_text("config_not_boolean", field=f"{field}.{family}")
+            raise ConfigureError("invalid_value", message)
 
 
 def _thresholds(fields: dict[str, object]) -> None:
@@ -105,7 +109,8 @@ def _thresholds(fields: dict[str, object]) -> None:
         value = fields[key]
         minimum = 0 if key == "prose_colon_limit" else 1
         if type(value) is not int or not minimum <= value <= 10000:
-            raise ConfigureError("invalid_value", f"{key} must be an integer from {minimum} through 10000")
+            message = notice_text("config_threshold", key=key, minimum=minimum)
+            raise ConfigureError("invalid_value", message)
 
 
 def _judge_model(fields: dict[str, object]) -> None:
@@ -113,15 +118,15 @@ def _judge_model(fields: dict[str, object]) -> None:
         return
     model = fields["adw_model"]
     if type(model) is not str or len(model) > 256 or any(ord(char) < 32 or ord(char) == 127 for char in model):
-        raise ConfigureError("invalid_value", "values.adw_model has an invalid value")
+        raise ConfigureError("invalid_value", notice_text("config_bad_model"))
 
 
 def _editable_keys(fields: dict[str, object]) -> None:
     for key in fields:
         if key in PROTECTED_POLICY_KEYS:
-            raise ConfigureError("protected_field", f"{key} is not editable policy")
+            raise ConfigureError("protected_field", notice_text("config_protected_key", key=key))
         if key not in EDITABLE_KEY_SET and key != "checks":
-            raise ConfigureError("unknown_field", f"{key} is not an editable policy field")
+            raise ConfigureError("unknown_field", notice_text("config_unknown_key", key=key))
 
 
 def _checks(fields: dict[str, object]) -> None:
@@ -129,7 +134,7 @@ def _checks(fields: dict[str, object]) -> None:
         return
     checks = mapping(fields["checks"], "values.checks")
     if set(checks) - LEGACY_FAMILY_KEYS:
-        raise ConfigureError("unknown_field", "values.checks contains an unknown family")
+        raise ConfigureError("unknown_field", notice_text("config_unknown_check_family"))
     _family_booleans(checks, "values.checks")
     fields["checks"] = checks
 
@@ -138,7 +143,7 @@ def _baseline(fields: dict[str, object]) -> None:
     if "baseline" not in fields:
         return
     if bounded_text(fields["baseline"], "values.baseline", 32) not in BASELINE_MODES:
-        raise ConfigureError("invalid_value", "baseline is not supported")
+        raise ConfigureError("invalid_value", notice_text("config_baseline"))
 
 
 def _gates(fields: dict[str, object]) -> None:
@@ -146,9 +151,9 @@ def _gates(fields: dict[str, object]) -> None:
         return
     gates = mapping(fields["gates"], "values.gates")
     if set(gates) - set(config.GATE_FAMILIES):
-        raise ConfigureError("unknown_field", "values.gates contains an unknown family")
+        raise ConfigureError("unknown_field", notice_text("config_unknown_gate_family"))
     if any(type(state) is not str or state not in config.GATE_STATES for state in gates.values()):
-        raise ConfigureError("invalid_value", "family gates must use off, observe, or enforce")
+        raise ConfigureError("invalid_value", notice_text("config_gate_value"))
     fields["gates"] = gates
 
 
@@ -157,9 +162,9 @@ def _kill_switches(fields: dict[str, object]) -> None:
         return
     switches = mapping(fields["kill_switches"], "values.kill_switches")
     if set(switches) - set(config.GATE_FAMILIES):
-        raise ConfigureError("unknown_field", "values.kill_switches contains an unknown family")
+        raise ConfigureError("unknown_field", notice_text("config_kill_family"))
     if any(type(enabled) is not bool for enabled in switches.values()):
-        raise ConfigureError("invalid_value", "kill switches must be JSON booleans")
+        raise ConfigureError("invalid_value", notice_text("config_kill_value"))
     fields["kill_switches"] = switches
 
 
@@ -171,7 +176,7 @@ def _rule_gates(fields: dict[str, object]) -> None:
         if rule not in config.RETIRED_RULES
     }
     if set(rule_gates) - KNOWN_RULES:
-        raise ConfigureError("unknown_field", "values.rule_gates contains an unknown rule")
+        raise ConfigureError("unknown_field", notice_text("config_unknown_rule"))
     for rule, state in rule_gates.items():
         _rule_gate_value(rule, state)
     fields["rule_gates"] = rule_gates
@@ -179,9 +184,9 @@ def _rule_gates(fields: dict[str, object]) -> None:
 
 def _rule_gate_state(rule: str, state: object) -> None:
     if rule in config.ALWAYS_BLOCKING_RULES and state != "enforce":
-        raise ConfigureError("protected_rule", f"{rule} is always blocking")
+        raise ConfigureError("protected_rule", notice_text("config_locked_rule", rule=rule))
     if type(state) is not str or state not in config.RULE_GATE_STATES:
-        raise ConfigureError("invalid_value", "rule gates use off, observe, enforce, or judged")
+        raise ConfigureError("invalid_value", notice_text("config_rule_gate_value"))
 
 
 def _rule_gate_value(rule: str, value: object) -> None:
@@ -189,11 +194,11 @@ def _rule_gate_value(rule: str, value: object) -> None:
         _rule_gate_state(rule, value)
         return
     if not value:
-        raise ConfigureError("invalid_value", "a rule gate map names at least one surface")
+        raise ConfigureError("invalid_value", notice_text("config_rule_gate_empty"))
     allowed = set(config.SURFACES) | {config.SURFACE_ALL}
     for surface, state in value.items():
         if type(surface) is not str or surface not in allowed:
-            raise ConfigureError("invalid_value", "rule gate surfaces are prose, commit, or all")
+            raise ConfigureError("invalid_value", notice_text("config_rule_gate_surface"))
         _rule_gate_state(rule, state)
 
 
@@ -204,7 +209,7 @@ def _exempt_families(fields: dict[str, object]) -> None:
     for pattern, families in exemptions.items():
         family_list = string_list(families, f"values.exempt_families.{pattern}")
         if set(family_list) - set(config.GATE_FAMILIES):
-            raise ConfigureError("unknown_field", "exempt_families contains an unknown family")
+            raise ConfigureError("unknown_field", notice_text("config_exempt_family"))
         exemptions[pattern] = family_list
     fields["exempt_families"] = exemptions
 
@@ -214,9 +219,9 @@ def _data_boundary(fields: dict[str, object]) -> None:
         return
     boundary = mapping(fields["data_boundary"], "values.data_boundary")
     if set(boundary) - {"enabled"}:
-        raise ConfigureError("unknown_field", "data_boundary contains an unknown field")
+        raise ConfigureError("unknown_field", notice_text("config_boundary_field"))
     if "enabled" in boundary and type(boundary["enabled"]) is not bool:
-        raise ConfigureError("invalid_value", "data_boundary.enabled must be a JSON boolean")
+        raise ConfigureError("invalid_value", notice_text("config_boundary_enabled"))
     fields["data_boundary"] = boundary
 
 
@@ -236,7 +241,7 @@ def _language_overrides(fields: dict[str, object]) -> None:
     names = linguist_names()
     for pattern, language in overrides.items():
         if type(language) is not str or language not in names:
-            message = f"language_overrides.{pattern} names no Linguist language"
+            message = notice_text("config_override_language", pattern=pattern)
             raise ConfigureError("invalid_value", message)
     fields["language_overrides"] = overrides
 
@@ -254,7 +259,7 @@ def _expandable_roots(roots: object) -> None:
         try:
             Path(root).expanduser()
         except RuntimeError as error:
-            message = f"scratch_roots entry {root} names no known home folder"
+            message = notice_text("config_scratch_root", root=root)
             raise ConfigureError("invalid_value", message) from error
 
 
@@ -263,7 +268,7 @@ def _prose_language_list(fields: dict[str, object]) -> None:
         return
     listed = string_list(fields["prose_languages"], "values.prose_languages")
     if set(listed) - set(prose_language.LANGUAGES) or len(set(listed)) != len(listed):
-        raise ConfigureError("invalid_value", "prose_languages lists en, de, or both, each once")
+        raise ConfigureError("invalid_value", notice_text("config_prose_list"))
     fields["prose_languages"] = listed
 
 
@@ -289,14 +294,14 @@ def validate_policy_values(values: object) -> dict[str, object]:
 
 def validate_tests_policy(value: object) -> dict[str, object]:
     if type(value) is not str or value not in config.TESTS_POLICIES:
-        raise ConfigureError("invalid_value", "tests must be allow or deny")
+        raise ConfigureError("invalid_value", notice_text("config_tests_policy"))
     return {"tests": value}
 
 
 def validate_prose_languages(text: str) -> dict[str, object]:
     listed = [part.strip() for part in text.split(",")]
     if set(listed) - set(prose_language.LANGUAGES) or len(set(listed)) != len(listed):
-        raise ConfigureError("invalid_value", "prose-languages takes en, de, or en,de")
+        raise ConfigureError("invalid_value", notice_text("config_prose_argument"))
     return {"prose_languages": [language for language in prose_language.LANGUAGES if language in listed]}
 
 
@@ -372,7 +377,7 @@ def owner_key_errors(values: dict[str, object]) -> dict[str, str]:
 
 def owner_value(key: str, value: object) -> object:
     if key not in config.OWNER_KEYS:
-        raise ConfigureError("unknown_field", f"{key} is not an owner key")
+        raise ConfigureError("unknown_field", notice_text("config_owner_key", key=key))
     fields = {key: copy.deepcopy(value)}
     for validator in _OWNER_VALIDATORS:
         validator(fields)

@@ -8,19 +8,27 @@ from pathlib import Path
 from . import Hit, Rule, RuleSet, module_scopes, module_tree
 from .repo_building import named_test_path
 try:
+    from .. import language_index
+    from ..catalog_actions import action_text
     from ..declaration_mask import HASH_COMMENT_LANGUAGES, _literal_end, suffix_language
     from ..shell_units import SHELL_SUFFIXES, shell_lines
     from ..brace_functions import _skip_quoted
     from ..test_units import table_language
 except ImportError:
+    import language_index
+    from catalog_actions import action_text
     from declaration_mask import HASH_COMMENT_LANGUAGES, _literal_end, suffix_language
     from shell_units import SHELL_SUFFIXES, shell_lines
     from brace_functions import _skip_quoted
     from test_units import table_language
 
 RULE = "test_principle_citation"
+PYTHON_LANGUAGE = language_index.LanguageName("Python")
 SKILL = Path(__file__).resolve().parents[3] / "skills" / "unit-testing-principles"
-DOC_RULES = {"added_docstring", "what_docstring"}
+DOC_RULES = frozenset({
+    "what_docstring", "doc_comment_size", "doc_sentence_length", "doc_paragraph_length",
+    "doc_contraction", "doc_progressive_tense", "doc_present_perfect", "doc_gerund_phrase",
+})
 
 
 @lru_cache(maxsize=1)
@@ -186,12 +194,13 @@ def without_verified_citations(path, text, findings):
     if not findings or not named_test_path(path):
         return findings
     verified = verified_citation_lines(path, text)
+    is_python = language_index.resolve(path).language == PYTHON_LANGUAGE
     return [row for row in findings if not (
         row.get("line") in verified and (row.get("end_line") or row["line"]) == row["line"]
-        and (row["rule"] in DOC_RULES if path.lower().endswith(".py") else (
+        and (row["rule"] in DOC_RULES if is_python else (
             row["family"] != "code" and row["rule"] != "prose_colon"
         ))
     )]
 
 
-RULE_SET = RuleSet((Rule(RULE, "Test lacks a verified principle citation", "Quote the unit testing skill.", "enforce", True),), check)
+RULE_SET = RuleSet((Rule(RULE, "Test lacks a verified principle citation", action_text(RULE), "enforce", True),), check)

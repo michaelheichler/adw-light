@@ -7,10 +7,10 @@ from itertools import takewhile
 from pathlib import Path
 
 try:
+    from .catalog_actions import notice_text
     from .commit_index_source import commit_reads_worktree
     from .commit_functions import Function, extract_functions, with_positional
     from .commit_inputs import (
-        PLAIN_COMMIT,
         SCRIPT_READERS,
         Command,
         Input,
@@ -72,10 +72,10 @@ try:
         _command_key, _process_key, _function_key, _left_state, _variable_changes,
     )
 except ImportError:
+    from lib.catalog_actions import notice_text
     from lib.commit_index_source import commit_reads_worktree
     from lib.commit_functions import Function, extract_functions, with_positional
     from lib.commit_inputs import (
-        PLAIN_COMMIT,
         SCRIPT_READERS,
         Command,
         Input,
@@ -145,10 +145,10 @@ PIPES = frozenset({"|", "|&"})
 DIRECTORY_VERBS = frozenset({"cd", "pushd", "popd"})
 OUTPUT_OPERATORS = frozenset({">", ">>", ">|", "<>"})
 
-TOO_DEEP = f"This command nests shells or scripts deeper than the commit gate reads. {PLAIN_COMMIT}"
+TOO_DEEP = notice_text("commit_too_deep")
 PHYSICAL_CONTEXT = "set -P"
 UNSET = "\0unset"
-AMBIGUOUS_FUNCTION = f"This function has different readable definitions, so the commit gate cannot resolve its call. {PLAIN_COMMIT}"
+AMBIGUOUS_FUNCTION = notice_text("commit_ambiguous_function")
 
 
 def bash_command(payload: dict) -> str | list[str]:
@@ -503,8 +503,10 @@ def _segment_calls(command: Command, walk: _Walk) -> list[GitCall]:
     call = _git_call(words, walk.cwd, walk.created, walk.initialized)
     if call is None:
         return []
-    if call.verb != "commit":
-        return [call]
+    return _commit_calls(call, command, walk) if call.verb == "commit" else [call]
+
+
+def _commit_calls(call: GitCall, command: Command, walk: _Walk) -> list[GitCall]:
     source = command.inputs.get(0)
     call = call._replace(stdin=source.text if source is not None else None)
     if call.new_folder:
@@ -517,9 +519,9 @@ def _segment_calls(command: Command, walk: _Walk) -> list[GitCall]:
     if call.parent_repo is not None and writes and (call.index_file is not None or commit_reads_worktree(call.args)):
         return [call._replace(index_only=True)]
     if call.index_file is not None and writes:
-        raise UnreadableCommit("Run the index write separately so the commit gate can scan the final index.", call.cwd)
+        raise UnreadableCommit(notice_text("commit_index_write"), call.cwd)
     if commit_reads_worktree(call.args) and writes:
-        raise UnreadableCommit("Run the worktree write separately so the commit gate can read its content.", call.cwd)
+        raise UnreadableCommit(notice_text("commit_worktree_write"), call.cwd)
     return [call]
 
 

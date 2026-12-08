@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 try:
     from . import not_checked, reporting, scan_input, shell_units
     from .brace_functions import is_javascript_language, long_brace_functions
+    from .catalog_actions import action_text
     from .code_units import long_rows, merged_rows, unit_scan
     from .file_kinds import _code_file
     from .findings import finding_row, spanning
@@ -16,6 +17,7 @@ except ImportError:
     import scan_input
     import shell_units
     from brace_functions import is_javascript_language, long_brace_functions
+    from catalog_actions import action_text
     from code_units import long_rows, merged_rows, unit_scan
     from file_kinds import _code_file
     from findings import finding_row, spanning
@@ -89,7 +91,7 @@ def _function_length_findings(context: _ScanContext) -> list[dict]:
         spanning(finding_row(
             "code", "function_too_long", line,
             "Function is over the length cap in " + context.path,
-            name, "Extract helpers until each function does one thing.",
+            name, action_text("function_too_long"),
         ), end)
         for line, name, end in _long_function_rows(context)
     ]

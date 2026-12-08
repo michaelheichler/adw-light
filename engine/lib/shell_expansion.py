@@ -149,7 +149,7 @@ class Expansions(NamedTuple):
         if parts is None or (self.splits_words and self.expands_bare(word)):
             return True
         for part in parts:
-            if "{" in EXPANSION_RE.sub("", part):
+            if PATH_BANS.intersection(EXPANSION_RE.sub("", part)):
                 return True
             names = [match.group(2) or match.group(3) for match in EXPANSION_RE.finditer(part) if match.group(1) is None]
             if not all(name is not None and self._splits_as_one(name) for name in names):

@@ -193,7 +193,7 @@ DUMPS_KEYWORDS = frozenset({"allow_nan", "ensure_ascii", "indent", "separators",
 PATH_CLASSES = frozenset({"Path", "PurePath"})
 SORT_HELPERS = frozenset({"max", "min", "sorted"})
 CONTAINER_LITERALS = (ast.Dict, ast.DictComp, ast.List, ast.ListComp)
-UNASSIGNED_HINT = ", which is never assigned in this payload. Define it or inline the value"
+UNASSIGNED_HINT = ", which this payload never assigns. Assign the name in the payload"
 SAFE_BUILTINS = frozenset({
     "abs", "all", "any", "bool", "bytes", "dict", "enumerate", "float", "int", "isinstance", "iter", "len", "list", "max",
     "min", "next", "print", "range", "repr", "round", "set", "sorted", "str", "sum", "tuple", "type", "zip",

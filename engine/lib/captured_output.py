@@ -8,7 +8,7 @@ from pathlib import Path
 
 try:
     from . import git_port
-    from .comment_rules import scan_comment_contract
+    from .comment_rules import CommentSource, scan_comment_contract
     from .regular_file import open_regular
     from .shell_lines import command_lines
     from .shell_parse import _journal_words
@@ -18,7 +18,7 @@ try:
     )
 except ImportError:
     import git_port
-    from comment_rules import scan_comment_contract
+    from comment_rules import CommentSource, scan_comment_contract
     from regular_file import open_regular
     from shell_lines import command_lines
     from shell_parse import _journal_words
@@ -108,7 +108,9 @@ def _loose_comments(path: str, handle) -> list[dict]:
         if not raw.lstrip().startswith((b"#", b"//", b"/*")):
             continue
         text = raw.decode("utf-8", "replace")
-        rows.extend({**row, "path": path, "line": number} for row in scan_comment_contract(path, text, None, text))
+        comment_source = CommentSource(path, text, None, text)
+        found = scan_comment_contract(comment_source)
+        rows.extend({**row, "path": path, "line": number} for row in found)
     return rows
 
 

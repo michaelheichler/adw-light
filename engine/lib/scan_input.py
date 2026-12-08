@@ -8,6 +8,7 @@ from typing import BinaryIO
 try:
     from . import git_facts, office_text
     from .binary_content import CONTENT_SAMPLE_BYTES, is_binary_content
+    from .catalog_actions import action_text
     from .config import effective_config
     from .findings import Finding
     from .markup import TOOL_LINE_RE, is_json_lines
@@ -17,6 +18,7 @@ except ImportError:
     import git_facts
     import office_text
     from binary_content import CONTENT_SAMPLE_BYTES, is_binary_content
+    from catalog_actions import action_text
     from config import effective_config
     from findings import Finding
     from markup import TOOL_LINE_RE, is_json_lines
@@ -89,11 +91,17 @@ def mostly_tool_output(text: str) -> bool:
 
 def file_length_policy(count: int) -> tuple[str, str] | None:
     if count >= FILE_LENGTH_BLOCK:
-        return "file_too_long", "Split this file into focused modules."
+        return "file_too_long", action_text("file_too_long")
     if count >= FILE_LENGTH_CRITICAL:
-        return "file_length_critical", "Split this file now. It will hard block at 1000 lines."
+        return (
+            "file_length_critical",
+            action_text("file_length_critical").format(limit=FILE_LENGTH_BLOCK),
+        )
     if count >= FILE_LENGTH_WARNING:
-        return "file_length_warning", "Plan a focused split before this file reaches 750 lines."
+        return (
+            "file_length_warning",
+            action_text("file_length_warning").format(limit=FILE_LENGTH_CRITICAL),
+        )
     return None
 
 
@@ -133,7 +141,7 @@ def fallback_findings_from_count(path: Path, count: int, capped: bool = True) ->
         detail = f"File has {shown} lines in {path}"
     else:
         rule = UNSCANNABLE_RULE
-        action = "Make the file readable UTF-8 text within the scan byte limit."
+        action = action_text(UNSCANNABLE_RULE)
         detail = f"File could not be fully scanned: {path}"
     return [Finding(
         family="code",

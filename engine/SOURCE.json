@@ -21,6 +21,7 @@
     "lib.catalog",
     "lib.catalog_phrases",
     "lib.catalog_de",
+    "lib.catalog_actions",
     "lib.code_units",
     "lib.command_words",
     "lib.comment_free",
@@ -124,7 +125,6 @@
     "lib.python_payload",
     "lib.python_safe_modules",
     "lib.python_shell",
-    "lib.python_stubs",
     "lib.regular_file",
     "lib.reporting",
     "lib.retention",
@@ -205,6 +205,7 @@
     "session_end",
     "session_start",
     "setup_env",
+    "linguist_env",
     "stop",
     "subagent_start",
     "subagent_stop",
@@ -227,9 +228,15 @@
     "lib.language_index",
     "lib.language_policy",
     "lib.not_checked",
-    "lib.own_writes"
+    "lib.own_writes",
+    "lib.tag_lines",
+    "lib.doc_comments",
+    "lib.doc_prose",
+    "lib.linguist_update",
+    "lib.linguist_index_build"
   ],
   "no_upstream_source": [
+    "lib.catalog_actions",
     "lib.doc_conventions",
     "lib.ste_rules",
     "lib.markdown_prose",
@@ -261,7 +268,6 @@
     "lib.test_rules._ui_locators",
     "lib.comment_shapes",
     "lib.comment_free",
-    "lib.python_stubs",
     "lib.commit_positional",
     "lib.commit_shell_structure",
     "lib.commit_shapes",
@@ -279,7 +285,13 @@
     "lib.language_policy",
     "lib.not_checked",
     "lib.own_writes",
-    "setup_env"
+    "lib.tag_lines",
+    "lib.doc_comments",
+    "lib.doc_prose",
+    "lib.linguist_update",
+    "lib.linguist_index_build",
+    "setup_env",
+    "linguist_env"
   ],
   "adapted": [
     "lib.catalog",

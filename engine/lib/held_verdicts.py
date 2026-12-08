@@ -5,22 +5,18 @@ import os
 import stat
 from typing import Any, NamedTuple
 
+try:
+    from .catalog_actions import notice_text
+except ImportError:
+    from catalog_actions import notice_text
+
 CHUNK_BYTES = 64 * 1024
 OPEN_FLAGS = os.O_RDONLY | os.O_NONBLOCK | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
 UPHELD_KEY = "claude_candidate_journal_upheld"
 MAX_UPHELD_CHARS = 4000
-UPHELD_UNREADABLE = (
-    "ADW cannot read the review blocks it holds for this turn, so the turn stays blocked. "
-    "Ask the user to start a new session if this message returns."
-)
-UPHELD_OVER_BOUND = (
-    "ADW holds more review blocks for this turn than its journal can carry, so the turn stays blocked "
-    "until the flagged files change."
-)
-UPHELD_UNVERIFIABLE = (
-    "ADW cannot read a file that holds a blocked text, so it cannot tell whether the text changed "
-    "and the review block stays in force."
-)
+UPHELD_UNREADABLE = notice_text("upheld_unreadable")
+UPHELD_OVER_BOUND = notice_text("upheld_over_bound")
+UPHELD_UNVERIFIABLE = notice_text("upheld_unverifiable")
 
 
 class Fingerprint(NamedTuple):

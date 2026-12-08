@@ -8,6 +8,7 @@ from typing import NamedTuple
 
 try:
     from . import catalog, catalog_de, hookio, principle_kb, path_policy, session_state
+    from .catalog_actions import CountedNoun, action_text
     from .findings import Finding
     from .prose_language import GERMAN
 except ImportError:
@@ -17,6 +18,7 @@ except ImportError:
     import principle_kb
     import path_policy
     import session_state
+    from catalog_actions import CountedNoun, action_text
     from findings import Finding
     from prose_language import GERMAN
 
@@ -24,6 +26,9 @@ MAX_MATCH_BYTES = 80
 SHOWN_ROW_UNITS = 5
 MAX_EXPLANATION_WORDS = 80
 PRINCIPLE_LABEL = "Principle"
+FULL_REPORT = "Full report"
+MORE_FINDINGS = CountedNoun("more finding", "more findings")
+UNITS = CountedNoun("unit", "units")
 PRINCIPLE_MAP = Path(__file__).with_name("principle_map.json")
 SOURCE_LABELS = {"deviq": "DevIQ", "programming-principles": "Programming Principles"}
 URL_RE = re.compile(r"https?://\S+")
@@ -72,17 +77,30 @@ def deduplicated(findings: list[dict], config: dict | None = None) -> list[dict]
     return result
 
 
+SAFE_REPLACEMENTS = {"`": "'", "<": "\N{SINGLE LEFT-POINTING ANGLE QUOTATION MARK}",
+                     ">": "\N{SINGLE RIGHT-POINTING ANGLE QUOTATION MARK}"}
+ASCII_CONTROLS = range(0x00, 0x20)
+DELETE_CONTROL = range(0x7F, 0x80)
+C1_CONTROLS = range(0x80, 0xA0)
+BIDI_EMBEDDINGS = range(0x202A, 0x202F)
+BIDI_ISOLATES = range(0x2066, 0x206A)
+CONTROL_RANGES = (ASCII_CONTROLS, DELETE_CONTROL, C1_CONTROLS, BIDI_EMBEDDINGS, BIDI_ISOLATES)
+
+
+def _is_control(code: int) -> bool:
+    return any(code in control_range for control_range in CONTROL_RANGES)
+
+
+def _safe_character(character: str) -> str:
+    if character == "\n":
+        return character
+    if _is_control(ord(character)):
+        return " "
+    return SAFE_REPLACEMENTS.get(character, character)
+
+
 def safe_text(value: object) -> str:
-    safe: list[str] = []
-    for character in str(value):
-        code = ord(character)
-        if character == "\n":
-            safe.append(character)
-        elif code < 32 or code == 127 or 0x80 <= code <= 0x9F or 0x202A <= code <= 0x202E or 0x2066 <= code <= 0x2069:
-            safe.append(" ")
-        else:
-            safe.append({"`": "'", "<": "‹", ">": "›"}.get(character, character))
-    return "".join(safe)
+    return "".join(_safe_character(character) for character in str(value))
 
 
 def clip(value: object, limit: int) -> str:
@@ -120,13 +138,25 @@ def _german_entry(item: dict) -> "catalog_de.GermanEntry | None":
     return catalog_de.RULES.get(str(item.get("rule") or ""))
 
 
-def localized(item: dict) -> dict:
+def _german_variants() -> dict[tuple[str, str], str]:
+    rule_and_english_to_german: dict[tuple[str, str], str] = {}
+    for key, german in catalog_de.VARIANTS.items():
+        rule, _, variant = key.partition(":")
+        rule_and_english_to_german[(rule, action_text(rule, variant))] = german
+    return rule_and_english_to_german
+
+
+GERMAN_VARIANTS = _german_variants()
+
+
+def localized(item: dict, german_action: str = "") -> dict:
     entry = _german_entry(item)
     if entry is None:
         return item
     path = item.get("path") or item.get("file")
     detail = f"{entry.title} in {path}" if path else entry.title
-    return {**item, "detail": detail, "action": entry.action}
+    variant = GERMAN_VARIANTS.get((str(item.get("rule") or ""), str(item.get("action") or "")))
+    return {**item, "detail": detail, "action": german_action or variant or entry.action}
 
 
 def all_german(items: list[dict]) -> bool:
@@ -136,6 +166,7 @@ def all_german(items: list[dict]) -> bool:
 class Lead(NamedTuple):
     english: str
     german: str
+    german_row_action: str = ""
 
 
 def lead_text(lead: "str | Lead", german: bool) -> str:
@@ -144,10 +175,15 @@ def lead_text(lead: "str | Lead", german: bool) -> str:
     return lead
 
 
+def german_row_action(lead: "str | Lead") -> str:
+    return lead.german_row_action if isinstance(lead, Lead) else ""
+
+
 def block_tail(extra: int, report: str, german: bool) -> str:
     if german:
-        return f"{extra} {catalog_de.MORE_FINDINGS}: {report}" if extra > 0 else f"{catalog_de.FULL_REPORT}: {report}"
-    return f"{extra} more findings: {report}" if extra > 0 else f"Full report: {report}"
+        more = catalog_de.MORE_FINDINGS.counted(extra)
+        return f"{more}: {report}" if extra > 0 else f"{catalog_de.FULL_REPORT}: {report}"
+    return f"{MORE_FINDINGS.counted(extra)}: {report}" if extra > 0 else f"{FULL_REPORT}: {report}"
 
 
 def _title(item: dict, rule: str) -> str:
@@ -161,7 +197,7 @@ def _units_note(item: dict) -> str:
     if not names:
         return ""
     more = f", and {len(names) - SHOWN_ROW_UNITS} more" if len(names) > SHOWN_ROW_UNITS else ""
-    return f", {len(names)} units: {', '.join(names[:SHOWN_ROW_UNITS])}{more}"
+    return f", {UNITS.counted(len(names))}: {', '.join(names[:SHOWN_ROW_UNITS])}{more}"
 
 
 def format_row(item: dict) -> str:

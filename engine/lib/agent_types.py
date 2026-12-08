@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 try:
@@ -10,6 +11,10 @@ except ImportError:
 
 STATE_KEY = "agent_types"
 MAX_AGENTS = 200
+TEAMMATE_NAME_RE = re.compile(r"[^\w-]", re.ASCII)
+TEAMMATE_NAME_LIMIT = 63
+TEAMMATE_ID_PREFIX = "a"
+TEAMMATE_ID_SUFFIX = "-[0-9a-f]{16}"
 
 
 def remember(payload: object, state_root: str | Path | None) -> None:
@@ -30,11 +35,18 @@ def type_of(payload: object, state_root: str | Path | None) -> str:
     stated = payloads.agent_type(payload)
     agent_id, session_id = payloads.agent_id(payload), payloads.session_id(payload)
     if stated or not (agent_id and session_id):
-        return stated
+        return "" if is_teammate_name(agent_id, stated) else stated
     try:
-        return _known(session_state.read_state(session_id, state_root)).get(agent_id, "")
+        known = _known(session_state.read_state(session_id, state_root)).get(agent_id, "")
     except (OSError, ValueError):
         return ""
+    return "" if is_teammate_name(agent_id, known) else known
+
+
+def is_teammate_name(agent_id: str, agent_type: str) -> bool:
+    spawned_name = TEAMMATE_NAME_RE.sub("", agent_type)[:TEAMMATE_NAME_LIMIT]
+    teammate_id = TEAMMATE_ID_PREFIX + re.escape(spawned_name) + TEAMMATE_ID_SUFFIX
+    return bool(spawned_name) and re.fullmatch(teammate_id, agent_id) is not None
 
 
 def _known(state: dict) -> dict[str, str]:
