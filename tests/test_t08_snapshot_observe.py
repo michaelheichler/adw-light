@@ -26,11 +26,12 @@ OBSERVED = "would_block"
 BLOCKED = "block"
 TEST_WRITER = "adw-test-writer"
 CONFIG_NAME = ".agent-discipline.json"
-PY = "tests/test_render.py"
-JS = "tests/render.test.js"
+PY_TEST = "tests/test_render.py"
+JS_TEST = "tests/render.test.js"
 TS_SPEC = "tests/render.spec.ts"
 SRC_JS = "src/render.js"
 PATH_IMPORT = "from pathlib import Path"
+UNREAD_COMMENTS = (("comments_unchecked", "would_block"),)
 
 
 def pytest_style(body, prelude=""):
@@ -58,6 +59,7 @@ class Case(NamedTuple):
     path: str
     content: str
     line: int
+    gap: tuple[tuple[str, str], ...] = ()
 
 
 class Outcome(NamedTuple):
@@ -67,38 +69,38 @@ class Outcome(NamedTuple):
 
 
 REPORTED = (
-    Case("syrupy_actual_equals_snapshot", PY, pytest_style("assert result == snapshot"), 7),
-    Case("syrupy_snapshot_equals_actual", PY, pytest_style("assert snapshot == result"), 7),
-    Case("syrupy_named_snapshot_call", PY, pytest_style("assert result == snapshot(name=\"wide\")"), 7),
-    Case("syrupy_snapshot_with_extension", PY, pytest_style("assert result == snapshot.use_extension(JSONExtension)"), 7),
-    Case("pytest_snapshot_assert_match", PY, pytest_style("snapshot.assert_match(result, \"render.txt\")"), 7),
-    Case("pytest_snapshot_assert_match_dir", PY, pytest_style("snapshot.assert_match_dir({\"a.txt\": result}, \"render\")"), 7),
-    Case("snapshottest_assert_match_snapshot", PY, unittest_style("self.assertMatchSnapshot(result)"), 8),
-    Case("approvaltests_imported_verify", PY, unittest_style("verify(result)", "from approvaltests import verify"), 9),
-    Case("approvaltests_approvals_class_verify", PY, unittest_style("Approvals.verify(result)", "from approvaltests.approvals import Approvals"), 9),
-    Case("approvaltests_module_verify", PY, unittest_style("approvaltests.verify(result)", "import approvaltests"), 9),
-    Case("jest_to_match_snapshot", JS, jest_style("expect(result).toMatchSnapshot();"), 4),
-    Case("jest_to_match_inline_snapshot", JS, jest_style("expect(result).toMatchInlineSnapshot();"), 4),
-    Case("jest_to_match_file_snapshot_in_spec_file", TS_SPEC, jest_style("expect(result).toMatchFileSnapshot(\"render.txt\");"), 4),
-    Case("jest_to_throw_error_matching_snapshot", JS, jest_style("expect(() => render()).toThrowErrorMatchingSnapshot();"), 4),
-    Case("jest_to_throw_error_matching_inline_snapshot", JS, jest_style("expect(() => render()).toThrowErrorMatchingInlineSnapshot();"), 4),
-    Case("python_compare_with_read_of_expected_file", PY, unittest_style("assert result == Path(\"expected.txt\").read_text()", PATH_IMPORT), 9),
-    Case("python_assert_equal_with_name_bound_to_golden_read", PY, unittest_style("golden = Path(\"render.txt\").read_text()\nself.assertEqual(result, golden)", PATH_IMPORT), 10),
-    Case("python_assert_equal_with_bound_read_of_golden_path", PY, unittest_style("stored = Path(\"golden/render.txt\").read_bytes()\nself.assertEqual(result, stored)", PATH_IMPORT), 10),
-    Case("javascript_expect_against_read_of_expected_file", JS, jest_style("expect(result).toEqual(fs.readFileSync(\"expected.txt\", \"utf8\"));"), 4),
-    Case("javascript_expect_against_const_bound_to_golden_read", JS, jest_style("const golden = fs.readFileSync(\"render.txt\", \"utf8\");\nexpect(result).toEqual(golden);"), 5),
-    Case("javascript_expect_against_unterminated_const_bound_to_expected_read", JS, jest_style("const stored = fs.readFileSync(\"expected.txt\", \"utf8\")\nexpect(result).toEqual(stored)"), 5),
-    Case("javascript_expect_against_terminated_const_bound_to_expected_read", JS, jest_style("const stored = fs.readFileSync(\"expected.txt\", \"utf8\");\nexpect(result).toEqual(stored);"), 5),
+    Case("syrupy_actual_equals_snapshot", PY_TEST, pytest_style("assert result == snapshot"), 7),
+    Case("syrupy_snapshot_equals_actual", PY_TEST, pytest_style("assert snapshot == result"), 7),
+    Case("syrupy_named_snapshot_call", PY_TEST, pytest_style("assert result == snapshot(name=\"wide\")"), 7),
+    Case("syrupy_snapshot_with_extension", PY_TEST, pytest_style("assert result == snapshot.use_extension(JSONExtension)"), 7),
+    Case("pytest_snapshot_assert_match", PY_TEST, pytest_style("snapshot.assert_match(result, \"render.txt\")"), 7),
+    Case("pytest_snapshot_assert_match_dir", PY_TEST, pytest_style("snapshot.assert_match_dir({\"a.txt\": result}, \"render\")"), 7),
+    Case("snapshottest_assert_match_snapshot", PY_TEST, unittest_style("self.assertMatchSnapshot(result)"), 8),
+    Case("approvaltests_imported_verify", PY_TEST, unittest_style("verify(result)", "from approvaltests import verify"), 9),
+    Case("approvaltests_approvals_class_verify", PY_TEST, unittest_style("Approvals.verify(result)", "from approvaltests.approvals import Approvals"), 9),
+    Case("approvaltests_module_verify", PY_TEST, unittest_style("approvaltests.verify(result)", "import approvaltests"), 9),
+    Case("jest_to_match_snapshot", JS_TEST, jest_style("expect(result).toMatchSnapshot();"), 4, UNREAD_COMMENTS),
+    Case("jest_to_match_inline_snapshot", JS_TEST, jest_style("expect(result).toMatchInlineSnapshot();"), 4, UNREAD_COMMENTS),
+    Case("jest_to_match_file_snapshot_in_spec_file", TS_SPEC, jest_style("expect(result).toMatchFileSnapshot(\"render.txt\");"), 4, UNREAD_COMMENTS),
+    Case("jest_to_throw_error_matching_snapshot", JS_TEST, jest_style("expect(() => render()).toThrowErrorMatchingSnapshot();"), 4, UNREAD_COMMENTS),
+    Case("jest_to_throw_error_matching_inline_snapshot", JS_TEST, jest_style("expect(() => render()).toThrowErrorMatchingInlineSnapshot();"), 4, UNREAD_COMMENTS),
+    Case("python_compare_with_read_of_expected_file", PY_TEST, unittest_style("assert result == Path(\"expected.txt\").read_text()", PATH_IMPORT), 9),
+    Case("python_assert_equal_with_name_bound_to_golden_read", PY_TEST, unittest_style("golden = Path(\"render.txt\").read_text()\nself.assertEqual(result, golden)", PATH_IMPORT), 10),
+    Case("python_assert_equal_with_bound_read_of_golden_path", PY_TEST, unittest_style("stored = Path(\"golden/render.txt\").read_bytes()\nself.assertEqual(result, stored)", PATH_IMPORT), 10),
+    Case("javascript_expect_against_read_of_expected_file", JS_TEST, jest_style("expect(result).toEqual(fs.readFileSync(\"expected.txt\", \"utf8\"));"), 4, UNREAD_COMMENTS),
+    Case("javascript_expect_against_const_bound_to_golden_read", JS_TEST, jest_style("const golden = fs.readFileSync(\"render.txt\", \"utf8\");\nexpect(result).toEqual(golden);"), 5, UNREAD_COMMENTS),
+    Case("javascript_expect_against_unterminated_const_bound_to_expected_read", JS_TEST, jest_style("const stored = fs.readFileSync(\"expected.txt\", \"utf8\")\nexpect(result).toEqual(stored)"), 5, UNREAD_COMMENTS),
+    Case("javascript_expect_against_terminated_const_bound_to_expected_read", JS_TEST, jest_style("const stored = fs.readFileSync(\"expected.txt\", \"utf8\");\nexpect(result).toEqual(stored);"), 5, UNREAD_COMMENTS),
 )
 
 SILENT = (
-    Case("snapshot_name_that_is_not_a_test_parameter", PY, unittest_style("snapshot = load_snapshot()\nassert result == snapshot"), 0),
-    Case("assert_equal_with_a_literal_value", PY, unittest_style("self.assertEqual(result, \"wide\")"), 0),
-    Case("verify_call_without_an_approvaltests_import", PY, unittest_style("verify(result)"), 0),
-    Case("python_read_then_compare_without_expected_or_golden", PY, unittest_style("stored = Path(\"render.txt\").read_text()\nself.assertEqual(result, stored)", PATH_IMPORT), 0),
-    Case("javascript_read_then_compare_without_expected_or_golden", JS, jest_style("const stored = fs.readFileSync(\"render.txt\", \"utf8\");\nexpect(result).toEqual(stored);"), 0),
-    Case("jest_snapshot_matcher_outside_a_test_file", SRC_JS, uncited_jest("expect(result).toMatchSnapshot();"), 0),
-    Case("javascript_read_binding_whose_path_sits_on_the_next_line", JS, jest_style("const stored = fs.readFileSync(\n  \"expected.txt\", \"utf8\");\nexpect(result).toEqual(stored);"), 0),
+    Case("snapshot_name_that_is_not_a_test_parameter", PY_TEST, unittest_style("snapshot = load_snapshot()\nassert result == snapshot"), 0),
+    Case("assert_equal_with_a_literal_value", PY_TEST, unittest_style("self.assertEqual(result, \"wide\")"), 0),
+    Case("verify_call_without_an_approvaltests_import", PY_TEST, unittest_style("verify(result)"), 0),
+    Case("python_read_then_compare_without_expected_or_golden", PY_TEST, unittest_style("stored = Path(\"render.txt\").read_text()\nself.assertEqual(result, stored)", PATH_IMPORT), 0),
+    Case("javascript_read_then_compare_without_expected_or_golden", JS_TEST, jest_style("const stored = fs.readFileSync(\"render.txt\", \"utf8\");\nexpect(result).toEqual(stored);"), 0, UNREAD_COMMENTS),
+    Case("jest_snapshot_matcher_outside_a_test_file", SRC_JS, uncited_jest("expect(result).toMatchSnapshot();"), 0, UNREAD_COMMENTS),
+    Case("javascript_read_binding_whose_path_sits_on_the_next_line", JS_TEST, jest_style("const stored = fs.readFileSync(\n  \"expected.txt\", \"utf8\");\nexpect(result).toEqual(stored);"), 0, UNREAD_COMMENTS),
 )
 
 
@@ -111,14 +113,14 @@ def approval_style(call):
 
 
 APPROVAL_ASSERTED = (
-    Case("approvaltests_verify_as_json", PY, approval_style("verify_as_json(result)"), 7),
-    Case("approvaltests_verify_all", PY, approval_style("verify_all(\"render\", [result])"), 7),
-    Case("approvaltests_verify_xml", PY, approval_style("verify_xml(result)"), 7),
+    Case("approvaltests_verify_as_json", PY_TEST, approval_style("verify_as_json(result)"), 7),
+    Case("approvaltests_verify_all", PY_TEST, approval_style("verify_all(\"render\", [result])"), 7),
+    Case("approvaltests_verify_xml", PY_TEST, approval_style("verify_xml(result)"), 7),
 )
 
 HOLLOW_BODIES = (
-    Case("test_without_any_assertion", PY, approval_style(""), 4),
-    Case("test_whose_only_call_is_a_verify_prefixed_helper", PY, approval_style("verifyUser(result)"), 4),
+    Case("test_without_any_assertion", PY_TEST, approval_style(""), 4),
+    Case("test_whose_only_call_is_a_verify_prefixed_helper", PY_TEST, approval_style("verifyUser(result)"), 4),
 )
 
 
@@ -185,38 +187,44 @@ class SnapshotObserveRule(unittest.TestCase):
         return finding, rows
 
     def test_snapshot_assertion_passes_as_context_by_default(self):
-        outcome = self.outcome(PY, pytest_style("assert result == snapshot"))
+        """Observable behavior is an operation or a state that helps a client reach one of its goals."""
+        outcome = self.outcome(PY_TEST, pytest_style("assert result == snapshot"))
         self.assertEqual(CONTEXT, outcome.decision)
 
     def test_enforce_gate_turns_the_observed_row_into_a_deny(self):
-        outcome = self.outcome(PY, pytest_style("assert result == snapshot"), "enforce")
+        """The test fails when a real bug enters the code it exercises."""
+        outcome = self.outcome(PY_TEST, pytest_style("assert result == snapshot"), "enforce")
         self.assertEqual(Outcome(DENY, ((RULE, BLOCKED),), ((RULE, 7),)), outcome)
 
     def test_off_gate_drops_the_finding_from_the_report(self):
-        outcome = self.outcome(PY, pytest_style("assert result == snapshot"), "off")
+        """Act, then check the state of the system under test or its collaborators through the public API."""
+        outcome = self.outcome(PY_TEST, pytest_style("assert result == snapshot"), "off")
         self.assertEqual((NONE, ()), (outcome.decision, outcome.lines))
 
     def test_shown_row_names_the_written_file_and_the_assertion_line(self):
-        _, rows = self.shown_row(PY, unittest_style("self.assertMatchSnapshot(result)"))
+        """Observable behavior is an operation or a state that helps a client reach one of its goals."""
+        _, rows = self.shown_row(PY_TEST, unittest_style("self.assertMatchSnapshot(result)"))
         locations = [re.search(r"(\S+):(\d+) ", row).groups() for row in rows]
-        self.assertEqual([(str(self.root / "default" / PY), "8")], locations)
+        self.assertEqual([(str(self.root / "default" / PY_TEST), "8")], locations)
 
     def test_shown_row_carries_catalog_wording_instead_of_the_name_placeholder(self):
-        finding, rows = self.shown_row(PY, pytest_style("assert result == snapshot"))
-        shape = re.escape(f"{self.root / 'default' / PY}:7 ") + r"(.+)" + re.escape(f". {finding['action']} ({RULE})")
+        """A test must verify what the code does for its client, never how it does it."""
+        finding, rows = self.shown_row(PY_TEST, pytest_style("assert result == snapshot"))
+        shape = re.escape(f"{self.root / 'default' / PY_TEST}:7 ") + r"(.+)" + re.escape(f". {finding['action']} ({RULE})")
         title = re.search(shape, rows[0]).group(1)
         self.assertNotEqual(RULE.replace("_", " "), title.lower())
 
 
 def reported(case):
     def test(self):
-        self.assertEqual(Outcome(CONTEXT, ((RULE, OBSERVED),), ((RULE, case.line),)), self.outcome(case.path, case.content))
+        ledger = tuple(sorted(((RULE, OBSERVED),) + case.gap))
+        self.assertEqual(Outcome(CONTEXT, ledger, ((RULE, case.line),)), self.outcome(case.path, case.content))
     return test
 
 
 def silent(case):
     def test(self):
-        self.assertEqual(Outcome(NONE, (), ()), self.outcome(case.path, case.content))
+        self.assertEqual(Outcome(NONE, case.gap, ()), self.outcome(case.path, case.content))
     return test
 
 

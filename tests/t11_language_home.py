@@ -1,10 +1,7 @@
-import fcntl
 import json
 import os
-import shutil
 import subprocess
 import sys
-import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -17,10 +14,6 @@ SITE = Path("lib") / f"python{sys.version_info.major}.{sys.version_info.minor}" 
 VENV = Path(os.environ.get("ADW_TEST_LANGUAGE_VENV") or Path.home() / ".adw-lite" / "install" / "venv")
 GRAMMARS = Path(os.environ.get("ADW_TEST_GRAMMAR_CACHE") or Path.home() / ".adw-lite" / "cache" / "grammars")
 LIBRARY_READY = (VENV / SITE / PACK).is_dir() and (GRAMMARS / BUNDLE).is_dir()
-BUNDLE_READY = LIBRARY_READY and any((GRAMMARS / BUNDLE).glob("v*/bundles/*"))
-BUNDLE_NEEDED = "needs a grammar cache that holds the downloaded parser bundle (ADW_TEST_GRAMMAR_CACHE)"
-GRAMMAR_WAIT_SECONDS = 30
-FETCH_WAIT_SECONDS = 0.1
 LIBRARY_NEEDED = "needs the pinned tree-sitter venv and a filled grammar cache (ADW_TEST_LANGUAGE_VENV, ADW_TEST_GRAMMAR_CACHE)"
 DENY = "deny"
 COMMENT_RULES = ("narration_comment", "what_comment")
@@ -31,9 +24,7 @@ NESTED_TEMPLATE = "const help = `${'`'}\n" + LINE + "\n`;\n"
 
 
 class HookHome:
-    def __init__(self, case, fetch_seconds=FETCH_WAIT_SECONDS):
-        self.case = case
-        self.fetch_seconds = fetch_seconds
+    def __init__(self, case):
         workspace = TemporaryDirectory()
         case.addCleanup(workspace.cleanup)
         self.root = Path(workspace.name)
@@ -59,33 +50,6 @@ class HookHome:
     def empty_library(self):
         (self.adw / "install" / "venv").mkdir()
         return self
-
-    def bundle_without_grammars(self):
-        source = next((GRAMMARS / BUNDLE).glob("v*/bundles")).parent
-        self.version_cache = self.adw / "cache" / "grammars" / BUNDLE / source.name
-        self.version_cache.mkdir(parents=True)
-        shutil.copy(source / "manifest.json", self.version_cache)
-        (self.version_cache / "bundles").symlink_to(source / "bundles", target_is_directory=True)
-        return self
-
-    def hold_download_lock(self, *languages):
-        self.download_lock = (self.version_cache / ".download.lock").open("a")
-        fcntl.flock(self.download_lock, fcntl.LOCK_EX)
-        self.case.addCleanup(self.wait_for_grammars, *languages)
-        self.case.addCleanup(self.release_download_lock)
-        return self
-
-    def release_download_lock(self):
-        self.download_lock.close()
-
-    def wait_for_grammars(self, *languages):
-        deadline = time.monotonic() + GRAMMAR_WAIT_SECONDS
-        while not self.grammars_present(languages) and time.monotonic() < deadline:
-            time.sleep(0.1)
-        return self
-
-    def grammars_present(self, languages):
-        return all(any((self.version_cache / "libs").glob(f"libtree_sitter_{language}.*")) for language in languages)
 
     def block_grammar_cache(self):
         (self.adw / "cache" / "grammars").write_text("not a folder\n", encoding="utf-8")
@@ -118,7 +82,7 @@ class HookHome:
         return subprocess.run(
             [sys.executable, "-ISB", str(SCRIPT), "PreToolUse", "--host", "claude", "--state-dir", str(self.state), "--git-view", str(NO_REPOSITORY_VIEW)],
             input=json.dumps(payload), text=True, capture_output=True, timeout=120,
-            env={"HOME": str(self.home), "PATH": os.environ.get("PATH", ""), "ADW_FETCH_SECONDS": str(self.fetch_seconds)},
+            env={"HOME": str(self.home), "PATH": os.environ.get("PATH", "")},
         )
 
     def verdict(self, relative, content, agent=None):

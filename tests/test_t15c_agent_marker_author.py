@@ -166,9 +166,10 @@ class HumanSignedMarkersFollowTheShapeRule(unittest.TestCase):
         surfaces = ("systemMessage" in repo.response, "additionalContext" in repo.response.get("hookSpecificOutput", {}))
         self.assertEqual((verdict, surfaces), ((0, None, ((MARKER, 2),)), (True, True)))
 
-    def test_vague_todo_signed_by_a_human_in_a_python_stub_is_denied_as_an_added_comment(self):
+    def test_vague_todo_signed_by_a_human_in_a_python_stub_gets_an_observe_row_and_no_deny(self):
+        """Observable behavior is an operation or a state that helps a client reach one of its goals."""
         verdict = MarkerRepo(self).write("src/mod.py", python_stub("# TODO(alice): fix this"))
-        self.assertEqual(verdict, denied(("added_comment", 2)))
+        self.assertEqual(verdict, (0, None, ((MARKER, 2),)))
 
 
 class InheritedAgentMarkers(unittest.TestCase):

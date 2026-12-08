@@ -7,10 +7,12 @@ from collections.abc import Iterator
 try:
     from . import Hit, Rule, RuleSet, file_lines, module_scopes, module_tree
     from ..brace_functions import masked_code
+    from ..catalog_actions import action_text
     from ..test_units import JAVASCRIPT, PYTHON, Unit, javascript_assertions
 except ImportError:
     from test_rules import Hit, Rule, RuleSet, file_lines, module_scopes, module_tree
     from brace_functions import masked_code
+    from catalog_actions import action_text
     from test_units import JAVASCRIPT, PYTHON, Unit, javascript_assertions
 
 RULE = "snapshot_assertion"
@@ -168,8 +170,7 @@ def check(unit: Unit, text: str) -> list[Hit]:
 RULE_SET = RuleSet(
     rules=(
         Rule(RULE, "Test compares output with a stored snapshot or golden file, so the stored copy decides what passes",
-             "Assert the behavior that matters with an explicit expected value, and review the stored copy when it changes.",
-             OBSERVE),
+             action_text(RULE), OBSERVE),
     ),
     check=check,
 )

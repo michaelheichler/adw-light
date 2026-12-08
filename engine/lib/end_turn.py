@@ -13,28 +13,20 @@ from . import (
     blocker_state, git_facts, held_verdicts, imported_baseline, payloads, scan_cache, session_state,
     stop_scan,
 )
+from .catalog_actions import notice_template, notice_text
 from .config import resolve_outcome
 from .reporting import append_row, compact_block, now_iso
 from .stop_stall import BlockingSet, ReasonBuilder, StopCall, StopOutcome, guarded
 
-QUEUED_HEADER = "agent-discipline-watcher: Stop ran out of time. Work stays tracked for the next Stop."
-DUPLICATES_UNCHECKED = (
-    "agent-discipline-watcher: Stop ran out of time before the duplicate content check. "
-    "The check runs again at the next Stop."
-)
+QUEUED_HEADER = notice_text("queued_header")
+DUPLICATES_UNCHECKED = notice_text("duplicates_unchecked")
 ROTATION_KEY = "stop_rotation"
 SUBAGENT_NOTE_KEY = "subagent_note"
 SUBAGENT_NOTE_RULE = "subagent_findings"
 StateRoot = str | os.PathLike[str] | None
-SUBAGENT_NOTE_HEADER = (
-    "agent-discipline-watcher: these findings belong to subagents. "
-    "They block only the Stop of the subagent that owns them, not this Stop."
-)
+SUBAGENT_NOTE_HEADER = notice_text("subagent_note_header")
 HELD_STATE_UNREADABLE_REASON = "held_state_unreadable"
-HELD_STATE_RELEASE = (
-    "agent-discipline-watcher: ADW cannot read the state it holds for this session in {path}, "
-    "so this Stop skips its checks and lets the turn end."
-)
+HELD_STATE_RELEASE = notice_template("held_state_release")
 
 
 @dataclass(frozen=True, slots=True)
@@ -103,7 +95,9 @@ def _finding_reason(blocking: BlockingSet, cfg: dict) -> ReasonBuilder:
 def _blocking_set(
     scanned: stop_scan.Rescan, findings: list[dict], residual: list[str],
 ) -> BlockingSet:
-    owned = any(not row.get(stop_scan.INHERITED_FIELD) for row in findings) or any(v.startswith("1") for v in scanned.stamps.values())
+    owned = any(not row.get(stop_scan.INHERITED_FIELD) for row in findings) or any(
+        stamp.startswith("1") for stamp in scanned.stamps.values()
+    )
     return BlockingSet(findings, residual, tuple(path + stamp for path, stamp in scanned.stamps.items()), owned)
 
 
@@ -178,11 +172,18 @@ def _scope_verdict(cwd: str, call: StopCall, until: float, scan_paths: stop_scan
         blocking = _blocking_set(scanned, findings, residual)
         held = _held_outcome(call, blocking, _cut_notice(call, scanned, duplicates))
         return _ScopeVerdict(held, _noted(blocking))
+    return _clean_verdict(call, state)
+
+
+def _clean_verdict(call: StopCall, state: blocker_state.ScanState) -> _ScopeVerdict:
+    scope, paths = call.scope, state.paths
     path_keys = set(paths)
-    cleared = [key for key in pending if key in path_keys]
+    cleared = [key for key in state.pending if key in path_keys]
     if paths:
         cleared.extend([blocker_state.BATCH_KEY, *blocker_state.RESCAN_RELEASED_KEYS])
-    blocker_state.reconcile(scope.session_id, scope.agent_id, revision, cleared, paths, scope.root)
+    blocker_state.reconcile(
+        scope.session_id, scope.agent_id, state.revision, cleared, paths, scope.root,
+    )
     remaining = _remaining_reason(scope.session_id, scope.agent_id, scope.root)
     if not remaining:
         return _ScopeVerdict(StopOutcome("", ""))
@@ -260,10 +261,7 @@ def _with_dropped_notice(scope: blocker_state.BlockerScope, outcome: StopOutcome
     dropped = blocker_state.take_dropped(scope)
     if not dropped:
         return outcome
-    capped = (
-        f"agent-discipline-watcher: {dropped} older edited files without a pending finding left the Stop rescan, "
-        f"because one scope tracks at most {blocker_state.MAX_SCOPE_PATHS} files."
-    )
+    capped = notice_text("scope_capped", dropped=dropped, limit=blocker_state.MAX_SCOPE_PATHS)
     return StopOutcome(outcome.reason, "\n".join(part for part in (outcome.notice, capped) if part))
 
 
@@ -314,8 +312,8 @@ class TurnOutcome(NamedTuple):
 def _rotated(agent_ids: list[str], start: object) -> list[str]:
     if start not in agent_ids:
         return agent_ids
-    at = agent_ids.index(start)
-    return [*agent_ids[at:], *agent_ids[:at]]
+    start_index = agent_ids.index(start)
+    return [*agent_ids[start_index:], *agent_ids[:start_index]]
 
 
 def _next_start(order: list[str], index: int, started: bool) -> str:

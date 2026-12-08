@@ -1,37 +1,38 @@
 from __future__ import annotations
 
-import json
+import bisect
 import re
-from pathlib import Path
+from collections.abc import Callable
 from typing import NamedTuple
 
 try:
-    from . import language_index
+    from . import grammar_spans, language_index, language_layer
+    from . import parataxis_lexicon as boundaries
+    from .catalog_actions import action_text
+    from .comment_directives import WORDS
     from .comment_reason import content_words, restates, states_why
     from .findings import finding_row
-    from .language_policy import LanguageName
+    from .language_model import COMMENT_KINDS, COMMENT_MARKER_RE
 except ImportError:
+    import grammar_spans
     import language_index
+    import language_layer
+    import parataxis_lexicon
+    from catalog_actions import action_text
+    from comment_directives import WORDS
     from comment_reason import content_words, restates, states_why
     from findings import finding_row
-    from language_policy import LanguageName
+    from language_model import COMMENT_KINDS, COMMENT_MARKER_RE
 
-WORDS_FILE = Path(__file__).with_name("comment_shape_words.json")
-WORDS: dict = json.loads(WORDS_FILE.read_text(encoding="utf-8"))
+    boundaries = parataxis_lexicon
+
 SHAPE_RULE = "comment_shape"
 MARKER_RULE = "deferred_work_comment"
 AGENT_RULE = "agent_marker_author"
-SHAPE_ACTION = (
-    "Keep one line of at most 25 words that names the code, a causal link such as because, and the outside reason. "
-    "Or use NOTE next to redundant-looking code, a source URL, a standard plus hence, or a tracker reference."
-)
-MARKER_ACTION = (
-    "Write TODO, FIXME, or HACK in uppercase with a colon, then a capitalized verb, a named object, and a to or so purpose. "
-    "FIXME names the defect and HACK names when to remove it."
-)
-AGENT_ACTION = (
-    "Drop the AI agent name from the work marker. Keep TODO, FIXME, or HACK with a colon, or name the human who owns the work."
-)
+SHAPE_ACTION = action_text(SHAPE_RULE)
+MARKER_ACTION = action_text(MARKER_RULE)
+TAG_TO_MARKER_ACTION = {tag: action_text(MARKER_RULE, tag.lower()) for tag in ("FIXME", "HACK")}
+AGENT_ACTION = action_text(AGENT_RULE)
 URL_RE = re.compile(r"https?://\S+")
 VIA_URL_RE = re.compile(r"\bvia\s+https?://", re.IGNORECASE)
 NOT_TRACKER_KEYS = frozenset({
@@ -42,7 +43,7 @@ TRACKER_RE = re.compile(
     r"|\b(?P<key>[A-Z][A-Z0-9]+)-\d+\b"
     r"|(?i:https?://\S*(?:/issues/|/pull/|/browse/|/-/issues/|/tickets?/|show_bug\.cgi\?id=)\S*)",
 )
-SENTENCE_BREAK_RE = re.compile(r"[.!?](?=\s+[A-Z])")
+SENTENCE_BREAK_RE = re.compile(rf"(?<=[.!?])\s+(?=[A-Z])|{boundaries.DIGIT_BREAK}")
 NOTE_RE = re.compile(r"^(?:note\s+that\b|NOTE\b:?)", re.IGNORECASE)
 REDUNDANT_CODE_RES = (
     re.compile(r"(?:==|!=)=?\s*(?:null|nil|None|undefined|NULL|nullptr)\b|\b(?:null|nil|None|undefined|NULL|nullptr)\s*(?:==|!=)"),
@@ -52,12 +53,8 @@ REDUNDANT_CODE_RES = (
     re.compile(r"\bcatch\s*(?:\([^)]*\))?\s*\{\s*\}|\bexcept\b[^:]*:\s*(?:pass|\.\.\.)\s*$"),
     re.compile(r"^\s*(?:this\.|self\.)?(\w+)\s*=\s*(?:this\.|self\.)?\1\s*;?\s*$"),
 )
-SLASH_COMMENT_LANGUAGES = frozenset(map(LanguageName, (
-    "C", "C++", "C#", "Java", "Kotlin", "Scala", "Groovy", "Gradle", "Go", "Rust", "Swift", "Dart", "PHP",
-    "JavaScript", "TypeScript", "TSX", "Vue", "Svelte",
-)))
-INLINE_SLASH_RE = re.compile(r"(?<=\s)//(?!/)\s*(?P<body>.*)$")
-QUOTE_RE = re.compile(r"(?<!\\)[\"'`]")
+COMMENT_CLOSER_RE = re.compile(r"\s*(?:\*+/|-->)\s*$")
+LINE_START_RE = re.compile(r"^", re.MULTILINE)
 TAG_RE = re.compile(r"^(?P<tag>[A-Za-z]+)\b(?P<rest>.*)$", re.DOTALL)
 LETTER_RE = re.compile(r"[^\W\d_]")
 AUTHOR_RE = re.compile(r"^\s*\((?P<author>[^()\n]*[^\W_][^()\n]*)\)")
@@ -69,6 +66,16 @@ class CommentRow(NamedTuple):
     text: str
     leading: bool
     code: str
+
+
+class CommentLines(NamedTuple):
+    rows: list[CommentRow]
+    lines: list[str]
+
+
+class InlineSelection(NamedTuple):
+    skip: set[int]
+    judged_text: Callable[[str], str | None]
 
 
 class Logical(NamedTuple):
@@ -85,6 +92,12 @@ class AcceptedSpan(NamedTuple):
     start: int
     head: int
     end: int
+
+
+class InlineComment(NamedTuple):
+    line: int
+    code: str
+    body: str
 
 
 def _phrase_re(phrases: list[str], flags: int = re.IGNORECASE) -> re.Pattern[str]:
@@ -108,9 +121,10 @@ PURPOSE_VERBS = frozenset(WORDS["purpose_verbs"]) | {verb.lower() for verb in MA
 VAGUE_OBJECTS = frozenset(WORDS["vague_objects"])
 MAX_WORDS = int(WORDS["max_words"])
 WRAPPING_LINES = 2
-SHAPE_PASSED_RULES = frozenset({"what_comment", "weak_why_comment", "prose_comment_block", "long_comment", "added_comment"})
+SHAPE_PASSED_RULES = frozenset({"what_comment", "weak_why_comment", "prose_comment_block", "long_comment"})
 CONTINUATION_PASSED_RULES = frozenset({"commented_code"})
 DOC_BLOCK_OPEN = "/**"
+DOC_LINE_OPEN = "///"
 AGENT_AUTHORS = frozenset(name.lower() for name in WORDS["agent_authors"])
 HUMAN_AUTHORS_KEY = "human_authors"
 NO_AUTHORS: frozenset[str] = frozenset()
@@ -125,10 +139,10 @@ def human_authors(cfg: dict) -> frozenset[str]:
 
 
 def comment_shape_findings(
-    path: str, rows: list[CommentRow], lines: list[str], humans: frozenset[str] = NO_AUTHORS
+    path: str, source: CommentLines, humans: frozenset[str] = NO_AUTHORS
 ) -> list[dict]:
     findings = []
-    for comment in _logical_comments(rows, lines):
+    for comment in _logical_comments(source.rows, source.lines):
         findings.extend(_judged(path, comment, humans))
     return findings
 
@@ -159,22 +173,46 @@ def _doc_block(comment: Logical, lines: list[str]) -> bool:
     return comment.end > comment.start and opened.startswith(DOC_BLOCK_OPEN)
 
 
-def well_formed_marker(text: str) -> bool:
-    return _marker_problem(text) == ""
-
-
-def inline_slash_rows(path: str, lines: list[str], skip: set[int], directive: re.Pattern[str]) -> list[CommentRow]:
-    if language_index.resolve(path).language not in SLASH_COMMENT_LANGUAGES:
-        return []
+def inline_slash_rows(
+    path: str, text: str, selection: InlineSelection
+) -> list[CommentRow]:
     rows = []
-    for number, line in enumerate(lines, 1):
-        match = None if number in skip else INLINE_SLASH_RE.search(line)
-        if match is None or not line[:match.start()].strip() or len(QUOTE_RE.findall(line[:match.start()])) % 2:
-            continue
-        if directive.match("//" + match.group("body")) or directive.match("// " + match.group("body")):
-            continue
-        rows.append(CommentRow(number, match.group("body").strip(), False, line[:match.start()].strip()))
+    for comment in inline_comments(path, text):
+        judged = None if comment.line in selection.skip else selection.judged_text(comment.body)
+        if judged is not None:
+            rows.append(CommentRow(comment.line, judged, leading=False, code=comment.code))
     return rows
+
+
+def inline_comments(path: str, text: str) -> list[InlineComment]:
+    line_starts = [match.start() for match in LINE_START_RE.finditer(text)]
+    comments = []
+    for start, end in sorted(_grammar_comment_ranges(path, text, line_starts)):
+        line_index = bisect.bisect_right(line_starts, start) - 1
+        code = text[line_starts[line_index]:start].strip()
+        opening = text[start:end].partition("\n")[0]
+        if code and not opening.startswith(DOC_LINE_OPEN):
+            body = COMMENT_CLOSER_RE.sub("", COMMENT_MARKER_RE.sub("", opening.strip()))
+            comments.append(InlineComment(line_index + 1, code, body.strip()))
+    return comments
+
+
+def _grammar_comment_ranges(path: str, text: str, line_starts: list[int]) -> list[tuple[int, int]]:
+    layered = language_layer.language_of(path)
+    if layered is not None:
+        layer = language_layer.layer_for(path, layered, text)
+        return layer.spans(COMMENT_KINDS) if layer.precise else []
+    resolution = language_index.resolve(path)
+    if not resolution.language or resolution.kind not in language_index.CODE_SIDE_KINDS:
+        return []
+    spans = grammar_spans.comment_spans(resolution.language, text).comments
+    return [
+        (
+            line_starts[span.start_line] + span.start_column,
+            line_starts[span.end_line] + span.end_column,
+        )
+        for span in spans
+    ]
 
 
 def _logical_comments(rows: list[CommentRow], lines: list[str]) -> list[Logical]:
@@ -187,7 +225,8 @@ def _logical_comments(rows: list[CommentRow], lines: list[str]) -> list[Logical]
             run = []
         if row.leading:
             run.append(row)
-        elif row.text.strip():
+            continue
+        if row.text.strip():
             snippet = lines[row.line - 1] if row.line <= len(lines) else row.text
             comments.append(Logical(row.line, row.text.strip(), snippet, row.code, row.line, row.line, 1))
     if run:
@@ -220,13 +259,15 @@ def _judged(path: str, comment: Logical, humans: frozenset[str]) -> list[dict]:
     if marker is not None:
         marker = marker or _wrap_problem(comment, 1).replace("Comment", "Work marker")
         rows = [finding_row("comment", AGENT_RULE, comment.line, "Work marker names an AI agent as its author in " + path, comment.snippet, AGENT_ACTION)] if _agent_author(comment.text, humans) else []
-        return rows + ([finding_row("comment", MARKER_RULE, comment.line, marker + path, comment.snippet, MARKER_ACTION)] if marker else [])
+        return rows + ([finding_row("comment", MARKER_RULE, comment.line, marker + path, comment.snippet, _marker_action(comment.text))] if marker else [])
     problem = _shape_problem(comment)
     return [finding_row("comment", SHAPE_RULE, comment.line, problem + path, comment.snippet, SHAPE_ACTION)] if problem else []
 
 
 def _sentences(text: str) -> int:
-    return len(SENTENCE_BREAK_RE.findall(URL_RE.sub("URL", text))) + 1
+    visible = URL_RE.sub("URL", text)
+    breaks = boundaries.sentence_breaks(SENTENCE_BREAK_RE, visible)
+    return 1 + sum(1 for boundary in breaks if not boundaries.has_dotted_suffix(visible, boundary))
 
 
 def _length_problem(text: str) -> str:
@@ -251,6 +292,12 @@ def _marker_problem(text: str) -> str | None:
     if not tag.isupper() or not rest.startswith(":"):
         return "Work marker needs an uppercase tag and a colon in "
     return _marker_body_problem(upper, rest[1:].strip())
+
+
+def _marker_action(text: str) -> str:
+    match = TAG_RE.match(text)
+    tag = match.group("tag").upper() if match else ""
+    return TAG_TO_MARKER_ACTION.get(tag, MARKER_ACTION)
 
 
 def _agent_author(text: str, humans: frozenset[str]) -> bool:
@@ -289,10 +336,10 @@ def _marker_body_problem(tag: str, body: str) -> str:
 def _purpose_clause(after: str) -> re.Match[str] | None:
     for link in PURPOSE_RE.finditer(after):
         following = WORD_RE.findall(after[link.end():])
-        if link.group(0).lower().endswith("to"):
-            if following and following[0].lower() in PURPOSE_VERBS:
-                return link
-        elif len(following) >= 2:
+        needs_verb = link.group(0).lower().endswith("to")
+        if needs_verb and following and following[0].lower() in PURPOSE_VERBS:
+            return link
+        if not needs_verb and len(following) >= 2:
             return link
     return None
 

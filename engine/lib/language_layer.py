@@ -1,9 +1,7 @@
 from __future__ import annotations
 
 import bisect
-import os
 import re
-import subprocess
 import sys
 import time
 from collections.abc import Iterator
@@ -142,12 +140,11 @@ except ImportError:
     )
 
 PACK = "tree_sitter_language_pack"
+PACK_DISTRIBUTION = "tree-sitter-language-pack"
+REQUIREMENT_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 REQUIREMENTS = Path(__file__).resolve().parents[1] / "requirements.txt"
-FETCHER = Path(__file__).with_name("grammar_fetch.py")
-FETCH_SECONDS = 3.0
 PARSE_SECONDS = 1.5
 PRECISE_CHARS = 262_144
-RETRY_SECONDS = 300
 LIBRARY_MISSING = "library_missing"
 VERSION_MISMATCH = "version_mismatch"
 DOWNLOAD_FAILED = "download_failed"
@@ -159,17 +156,6 @@ BUDGET_REASONS = frozenset({SIZE_BUDGET, TIME_BUDGET})
 NO_GRAMMAR = "no_grammar"
 PYTHON_NAME = language_index.LanguageName("Python")
 PROGRAMMING = "programming"
-
-
-def _fetch_timeout() -> float:
-    try:
-        seconds = float(os.environ.get("ADW_FETCH_SECONDS", ""))
-    except ValueError:
-        return FETCH_SECONDS
-    return seconds if 0 < seconds < FETCH_SECONDS else FETCH_SECONDS
-
-
-_FETCH_TIMEOUT = _fetch_timeout()
 
 
 class _Parser(Protocol):
@@ -185,7 +171,6 @@ class _Budget:
     def __init__(self) -> None:
         self.chars = PRECISE_CHARS
         self.seconds = PARSE_SECONDS
-        self.fetch_deadline: float | None = None
         self.charged: set[str] = set()
 
     def charge(self, text: str) -> bool:
@@ -197,23 +182,17 @@ class _Budget:
         self.charged.add(text)
         return True
 
-    def fetch_seconds(self) -> float:
-        if self.fetch_deadline is None:
-            self.fetch_deadline = time.monotonic() + _FETCH_TIMEOUT
-        return max(0.0, self.fetch_deadline - time.monotonic())
-
 
 _budget = _Budget()
 
 
 @contextmanager
-def own_budget(chars: int, deadline: float):
+def own_budget(chars: int, deadline: float) -> Iterator[None]:
     global _budget
     saved = _budget
     _budget = _Budget()
     _budget.chars = chars
     _budget.seconds = max(0.0, min(PARSE_SECONDS, deadline - time.monotonic()))
-    _budget.fetch_deadline = deadline
     try:
         yield
     finally:
@@ -254,6 +233,13 @@ def _layered_languages() -> frozenset[str]:
 @lru_cache(maxsize=1)
 def grammar_names() -> frozenset[str]:
     return frozenset(_grammar_table().values())
+
+
+def reload_index() -> None:
+    language_index.load_index.cache_clear()
+    language_index.INDEX_PATH = language_index.active_index_path()
+    for index_cache in (_grammar_table, _layered_languages, grammar_names, parse):
+        index_cache.cache_clear()
 
 
 def grammar_parser(grammar: str) -> tuple[_Parser | None, str]:
@@ -342,6 +328,45 @@ def syntax_tree(language: str, text: str) -> Any:
     if grammar is None:
         raise LookupError(NO_GRAMMAR)
     return _syntax_tree(grammar, text, config_roots.grammar_cache_root())
+
+
+def doc_tree(path: str, language: str, text: str) -> Any | None:
+    grammar = grammar_name(language)
+    tree, reason = None, NO_GRAMMAR
+    if grammar is not None:
+        tree, reason = _guarded_tree(grammar, text, config_roots.grammar_cache_root())
+    if tree is not None:
+        return tree
+    if reason in BUDGET_REASONS:
+        _note_run_out(path, reason)
+    else:
+        log_reduced_precision(path, grammar or language, reason)
+    return None
+
+
+def _guarded_tree(grammar: str, text: str, cache_root: Path) -> tuple[Any | None, str]:
+    parser, reason = _parser(grammar, cache_root)
+    if parser is None:
+        return None, reason
+    if not _budget.charge(text):
+        return None, SIZE_BUDGET
+    if _budget.seconds <= 0:
+        return None, TIME_BUDGET
+    return _timed_tree(grammar, text, cache_root)
+
+
+def _timed_tree(grammar: str, text: str, cache_root: Path) -> tuple[Any | None, str]:
+    started = time.monotonic()
+    try:
+        tree = _syntax_tree(grammar, text, cache_root)
+    except Exception:
+        tree = None
+    _budget.seconds -= time.monotonic() - started
+    if tree is None:
+        return None, PARSER_FAILED
+    if _budget.seconds < 0:
+        return None, TIME_BUDGET
+    return tree, ""
 
 
 @lru_cache(maxsize=4)
@@ -452,7 +477,36 @@ def _environment_site() -> Path | None:
 
 
 def _pinned() -> bool:
-    return all(_installed_version(name) == version for name, version in pins().items())
+    parser_distributions = _parser_distributions()
+    gated = {
+        name: version for name, version in pins().items()
+        if _canonical(name) in parser_distributions
+    }
+    return _canonical(PACK_DISTRIBUTION) in map(_canonical, gated) and all(
+        _installed_version(name) == version for name, version in gated.items()
+    )
+
+
+def _parser_distributions() -> frozenset[str]:
+    requirements = (line for line in _declared_requirements() if "extra ==" not in line)
+    names = (match[0] for line in requirements if (match := REQUIREMENT_NAME_RE.match(line)))
+    return frozenset({_canonical(PACK_DISTRIBUTION), *map(_canonical, names)})
+
+
+def _declared_requirements() -> list[str]:
+    try:
+        return metadata.requires(PACK_DISTRIBUTION) or []
+    except metadata.PackageNotFoundError:
+        pass
+    site = _environment_site()
+    if site is None:
+        return []
+    found = next(iter(metadata.distributions(name=PACK_DISTRIBUTION, path=[str(site)])), None)
+    return (found.requires or []) if found else []
+
+
+def _canonical(distribution: str) -> str:
+    return re.sub(r"[-_.]+", "-", distribution).lower()
 
 
 def _installed_version(name: str) -> str | None:
@@ -471,58 +525,20 @@ def _installed_version(name: str) -> str | None:
 def _grammar_state(pack: ModuleType, cache: Path, language: str) -> str:
     try:
         pack.configure(pack.PackConfig(cache_dir=str(cache)))
-        if language in pack.downloaded_languages():
-            return ""
+        grammar_is_cached = language in pack.downloaded_languages()
     except Exception:
         return DOWNLOAD_FAILED
-    marker = cache / "failed" / language
-    if _recent(marker) or not _mark(marker):
-        return DOWNLOAD_FAILED
-    reason = _fetch(pack, cache, language)
-    if not reason and language in pack.downloaded_languages():
-        _clear(marker)
-        return ""
-    return reason or DOWNLOAD_FAILED
+    return "" if grammar_is_cached else _missing_grammar_reason(cache, language)
 
 
-def _recent(marker: Path) -> bool:
-    try:
-        return time.time() - marker.stat().st_mtime < RETRY_SECONDS
-    except OSError:
-        return False
+def _missing_grammar_reason(cache: Path, language: str) -> str:
+    cache_can_fill = cache.is_dir() or not cache.exists()
+    grammar_can_arrive = cache_can_fill and not _has_failed_setup_fetch(language)
+    return DOWNLOAD_PENDING if grammar_can_arrive else DOWNLOAD_FAILED
 
 
-def _clear(marker: Path) -> None:
-    try:
-        marker.unlink(missing_ok=True)
-    except OSError:
-        return
-
-
-def _mark(marker: Path) -> bool:
-    try:
-        marker.parent.mkdir(parents=True, exist_ok=True)
-        marker.touch()
-    except OSError:
-        return False
-    return True
-
-
-def _fetch(pack: ModuleType, cache: Path, language: str) -> str:
-    origin = pack.__file__
-    if origin is None:
-        raise TypeError(PACK)
-    site = Path(origin).resolve().parents[1]
-    command = [sys.executable, "-I", "-S", "-B", str(FETCHER), str(cache), language, str(site)]
-    try:
-        child = subprocess.Popen(
-            command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            start_new_session=True,
-        )
-        return "" if child.wait(timeout=_budget.fetch_seconds()) == 0 else DOWNLOAD_FAILED
-    except subprocess.TimeoutExpired:
-        return DOWNLOAD_PENDING
-    except OSError:
-        return DOWNLOAD_FAILED
+def _has_failed_setup_fetch(language: str) -> bool:
+    record = _sibling("first_run").read_record()
+    return language in record.get("requested", []) and language not in record.get("fetched", [])
 
 

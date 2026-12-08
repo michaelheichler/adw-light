@@ -6,6 +6,11 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from enum import StrEnum
 
+try:
+    from .catalog_actions import notice_text
+except ImportError:
+    from catalog_actions import notice_text
+
 CLAUDE = "claude"
 CODEX = "codex"
 OMP = "omp"
@@ -29,7 +34,7 @@ def parse_wiring(value: str | None) -> Wiring:
     try:
         return Wiring(value or "")
     except ValueError:
-        reason = f"ADW Lite needs --host claude or --host codex, and got {value!r}."
+        reason = notice_text("host_unknown", value=repr(value))
         raise UnknownHostError(reason) from None
 
 

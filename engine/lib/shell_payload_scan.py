@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+from typing import NamedTuple
 
 try:
     from .opaque_write import _bare_interpreter_name
@@ -29,6 +30,11 @@ MAX_SHELL_PAYLOAD_DEPTH = 12
 SHELL_SCRIPTS = SHELL_C_INTERPRETERS | {"eval"}
 
 
+class _NestedShell(NamedTuple):
+    cwd: str | os.PathLike[str] | None
+    depth: int = 0
+
+
 def _scan_targets(command: str) -> list[str]:
     expansions = command_expansions(command)
     scripts = [*herestring_scripts(command, expansions), *eval_scripts(command, expansions)]
@@ -40,14 +46,18 @@ def _scan_targets(command: str) -> list[str]:
     )
 
 
-def nested_target_findings(command: str, cfg: dict, cwd: str | os.PathLike[str] | None, depth: int = 0) -> list[dict]:
-    if depth >= MAX_SHELL_PAYLOAD_DEPTH or authorized(cfg):
+def nested_target_findings(command: str, cfg: dict, cwd: str | os.PathLike[str] | None) -> list[dict]:
+    return _nested_findings(command, cfg, _NestedShell(cwd))
+
+
+def _nested_findings(command: str, cfg: dict, shell: _NestedShell) -> list[dict]:
+    if shell.depth >= MAX_SHELL_PAYLOAD_DEPTH or authorized(cfg):
         return []
     found = []
-    for payload, folder in _nested_shells(command, cwd):
-        found.extend(command_findings(payload, cfg, cwd=folder))
+    for payload, folder in _nested_shells(command, shell.cwd):
+        found.extend(command_findings(payload, cwd=folder))
         found.extend(target_findings(payload, cfg, cwd=folder))
-        found.extend(nested_target_findings(payload, cfg, folder, depth + 1))
+        found.extend(_nested_findings(payload, cfg, _NestedShell(folder, shell.depth + 1)))
     return found
 
 

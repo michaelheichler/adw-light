@@ -28,10 +28,6 @@ PYTHON_FSTRING = ("label.py", FSTRING_LINES)
 PYTHON_FSTRING_AND_COMMENT = ("label.py", FSTRING_LINES + HASH_LINE + "\nvalue = 1\n", 3)
 
 
-def python_comment_findings(line):
-    return (("added_comment", line),) + comment_findings(line)
-
-
 @unittest.skipUnless(LIBRARY_READY, LIBRARY_NEEDED)
 class ExactLayerReadsLiteralsAsText(unittest.TestCase):
     def exact_hook(self):
@@ -155,8 +151,9 @@ class PythonKeepsItsOwnParser(unittest.TestCase):
         self.assertEqual(HookHome(self).verdict(*PYTHON_FSTRING), (None, ()))
 
     def test_real_comment_beside_a_nested_fstring_denies_on_its_line(self):
+        """The test fails when a real bug enters the code it exercises."""
         relative, content, line = PYTHON_FSTRING_AND_COMMENT
-        self.assertEqual(HookHome(self).verdict(relative, content), (DENY, python_comment_findings(line)))
+        self.assertEqual(HookHome(self).verdict(relative, content), (DENY, comment_findings(line)))
 
 
 if __name__ == "__main__":

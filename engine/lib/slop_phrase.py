@@ -3,15 +3,30 @@ from __future__ import annotations
 import re
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import NamedTuple, cast
 
 try:
+    from .catalog_actions import action_text
     from .findings import Finding, FindingDict
-    from .markup import _strip_english_hidden, _strip_inline_code, mask_phrase_mentions
+    from .markup import (
+        _line_at,
+        _name_inline_code,
+        _strip_english_hidden,
+        _strip_inline_code,
+        mask_phrase_mentions,
+    )
     from .prose_structure import _markdown_prose_lines
 except ImportError:
+    from catalog_actions import action_text
     from findings import Finding, FindingDict
-    from markup import _strip_english_hidden, _strip_inline_code, mask_phrase_mentions
+    from markup import (
+        _line_at,
+        _name_inline_code,
+        _strip_english_hidden,
+        _strip_inline_code,
+        mask_phrase_mentions,
+    )
     from prose_structure import _markdown_prose_lines
 
 
@@ -68,6 +83,7 @@ class ScanText(NamedTuple):
     path: str
     source: str
     visible: str
+    code_as_words: str
 
 
 class FindingMatch(NamedTuple):
@@ -164,7 +180,7 @@ FILLER_PATTERNS = (
     r"(?:first and foremost|last but not least)",
     r"(?:without (?:a )?doubt|beyond (?:a )?shadow of (?:a )?doubt)",
 )
-_SENTENCE_START = r"(?:^|(?<=[.!?\n]))[ \t]*"
+_SENTENCE_START = r"(?:^|(?<=[.!?\n]))[ \t]*+"
 _LEAD_WORD = r"[a-z]+(?:'[a-z]+)?"
 _LEAD_PRONOUN = r"(?=[^:.!?\n]*(?:\b(?:i|we|you|me|us|it|this|that|here|there|what)\b|'(?:s|ll|m|re|ve|d)\b))"
 _LEAD_IN = _SENTENCE_START + (
@@ -173,7 +189,27 @@ _LEAD_IN = _SENTENCE_START + (
 )
 _LIST_ITEM = r"(?!(?:i|we|you|it|this|that|they|he|she)\b)[\w./-]+(?:[ \t]+[\w./-]+){0,2}"
 _INLINE_LIST = re.compile(
-    rf"[ \t]+{_LIST_ITEM}(?:,[ \t]*{_LIST_ITEM})*,?[ \t]+(?:and|or)[ \t]+{_LIST_ITEM}(?:[.!?](?=\s|$)|[ \t]*(?:\n|$))",
+    rf"[ \t]++{_LIST_ITEM}(?:,[ \t]*+{_LIST_ITEM})*,?[ \t]++(?:and|or)[ \t]+{_LIST_ITEM}"
+    r"(?:[.!?](?=\s|$)|[ \t]*(?:\n|$))",
+    re.I,
+)
+_ANNOUNCING_VERB = (
+    r"(?:is|was|has|does|goes|says|means|matters|seems|looks|sounds|feels|appears|remains|becomes|gets|comes"
+    r"|boils|turns|bears|pays|helps|follows|depends|stands|works|happens|begs|deserves|merits|warrants|makes)"
+)
+_PLACEHOLDER_OBJECT = (
+    r"(?:this|that|these|those|it|what|here|there|so|thus|something|everything|nothing|anything"
+    r"|thing|things|point|question|truth|deal|catch|twist|kicker|sense|lesson|takeaway|idea"
+    r"|saying|repeating|noting|mentioning|stating|remembering|stressing|emphasizing|highlighting|considering"
+    r"|know|note|say|mention|remember|repeat|consider|understand|recognize|realize|stress|emphasize|highlight)"
+)
+_LEAD_ADVERB = (
+    r"(?:also|then|never|only|still|now|always|first|often|rarely|sometimes|perhaps|thus"
+    r"|nevertheless|nonetheless|besides|[a-z]+ly)"
+)
+_STATED_ACTION = re.compile(
+    rf"[ \t]*+it[ \t]+(?:{_LEAD_ADVERB}[ \t]+)?(?!(?:{_ANNOUNCING_VERB}|{_LEAD_ADVERB})\b)[a-z]+s"
+    rf"(?:[ \t]+(?!{_PLACEHOLDER_OBJECT}\b){_LEAD_WORD}){{1,4}}:",
     re.I,
 )
 _MODAL = r"(?:can|could|should|must|may|might|will|would|shall|need|have)"
@@ -267,10 +303,21 @@ EXTRA_FILLER_PATTERNS = (
 )
 WEIGHTED_DENSITY_THRESHOLD = 20.0
 MINIMUM_WEIGHTED_MATCHES = 3
+_NO_ARTICLE = r"(?<!\ba\s)(?<!\ban\s)(?<!\bthe\s)"
+_VERB_OBJECT = (
+    r"(?=\s+(?:the|a|an|this|that|these|those|its|their|our|his|her|my|your"
+    r"|how|why|what|whether|both|any|some)\b)"
+)
+_MARKER_CONTEXT = {
+    "delve": ("", r"(?!\s+into\b)"),
+    "underscore": (_NO_ARTICLE, _VERB_OBJECT),
+    "underscores": (_NO_ARTICLE, _VERB_OBJECT),
+}
+
+
 def _weighted_pattern(marker: WeightedMarker) -> re.Pattern[str]:
-    boundary = r"\b" + re.escape(marker.phrase) + r"\b"
-    suffix = r"(?!\s+into\b)" if marker.phrase == "delve" else ""
-    return re.compile(boundary + suffix, re.IGNORECASE)
+    before, after = _MARKER_CONTEXT.get(marker.phrase, ("", ""))
+    return re.compile(before + r"\b" + re.escape(marker.phrase) + r"\b" + after, re.IGNORECASE)
 
 
 _WEIGHTED_PATTERNS = tuple(
@@ -278,24 +325,29 @@ _WEIGHTED_PATTERNS = tuple(
     for marker in WEIGHTED_MARKERS
 )
 
-def _visible_text(text: str) -> str:
-    return "\n".join(
-        _strip_inline_code(_strip_english_hidden(line))
-        for _number, line in _markdown_prose_lines(text)
-    )
+def _scan_text(path: str, text: str) -> ScanText:
+    prose_lines = [_strip_english_hidden(line) for _number, line in _markdown_prose_lines(text)]
+    visible = "\n".join(_strip_inline_code(line) for line in prose_lines)
+    code_as_words = "\n".join(_name_inline_code(line) for line in prose_lines)
+    return ScanText(path, text, visible, code_as_words)
 
 
 def _non_overlapping_matches(matches: list[PhraseMatch]) -> tuple[PhraseMatch, ...]:
     accepted: list[PhraseMatch] = []
+    last_span: tuple[int, int] | None = None
     for match in sorted(matches, key=lambda item: (item.start, -len(item.phrase))):
-        match_end = match.start + len(match.phrase)
-        if any(
-            match.start < item.start + len(item.phrase) and item.start < match_end
-            for item in accepted
-        ):
+        if _is_overlapping(match, last_span):
             continue
         accepted.append(match)
+        last_span = (match.start, match.start + len(match.phrase)) if match.phrase else last_span
     return tuple(accepted)
+
+
+def _is_overlapping(match: PhraseMatch, span: tuple[int, int] | None) -> bool:
+    if span is None:
+        return False
+    span_start, span_end = span
+    return match.start < span_end and span_start < match.start + len(match.phrase)
 
 
 def _weighted_matches(text: str) -> tuple[PhraseMatch, ...]:
@@ -392,20 +444,24 @@ def _inline_list(text: str, found: re.Match[str]) -> bool:
     return found.group().endswith(":") and _INLINE_LIST.match(text, found.end()) is not None
 
 
+def _is_announced_content(text: str, found: re.Match[str]) -> bool:
+    return _inline_list(text, found) or _STATED_ACTION.fullmatch(found.group()) is not None
+
+
 def phrase_family_matches(patterns: tuple[re.Pattern[str], ...], text: str, literal: LiteralCheck | None = None) -> Iterator[re.Match[str]]:
-    for pattern in patterns:
-        if pattern.search(text) is None:
-            continue
-        for found in pattern.finditer(text):
-            if literal is None or not literal(text, found):
-                yield found
+    found_matches = (found for pattern in patterns for found in pattern.finditer(text))
+    return (found for found in found_matches if literal is None or not literal(text, found))
 
 
+SHAPE_RESIDUES = {
+    "throat_clearing_opener": "throat_clearing_idiom",
+    "meta_commentary": "meta_commentary_idiom",
+}
 _FORMULAIC_RULES = {
     "formulaic_opener": PhraseFamily.compile(*FORMULAIC_OPENERS),
     "formulaic_filler": PhraseFamily.compile(*FILLER_PATTERNS),
     "filler_phrase": PhraseFamily.compile(*EXTRA_FILLER_PATTERNS),
-    "throat_clearing_opener": PhraseFamily.compile(_LEAD_IN, literal=_inline_list),
+    "throat_clearing_opener": PhraseFamily.compile(_LEAD_IN, literal=_is_announced_content),
     "throat_clearing_idiom": PhraseFamily.compile(*THROAT_CLEARING_PATTERNS),
     "emphasis_crutch": PhraseFamily.compile(*EMPHASIS_CRUTCH_PATTERNS),
     "meta_commentary": PhraseFamily.compile(_READER_FRAME, _DOCUMENT_FRAME),
@@ -417,6 +473,7 @@ _FORMULAIC_RULES = {
     "business_jargon": PhraseFamily.compile(*JARGON_PATTERNS, literal=_literal_jargon),
 }
 _FORMULAIC_PATTERNS = {name: family.patterns for name, family in _FORMULAIC_RULES.items()}
+CODE_AS_WORD_RULES = frozenset({"throat_clearing_opener"})
 
 
 def formulaic_filler_opener(text: str, found: re.Match[str]) -> bool:
@@ -428,17 +485,36 @@ def formulaic_filler_opener(text: str, found: re.Match[str]) -> bool:
     )
 
 
-def _formulaic_matches(rule: str, text: str) -> tuple[PhraseMatch, ...]:
+def _literal_reading(view: str, literal: LiteralCheck) -> LiteralCheck:
+    def is_literal_in_view(_text: str, found: re.Match[str]) -> bool:
+        return literal(view, found)
+    return is_literal_in_view
+
+
+def _formulaic_literal(rule: str, code_as_words: str) -> LiteralCheck | None:
+    literal = _FORMULAIC_RULES[rule].literal
+    if literal is None or rule not in CODE_AS_WORD_RULES:
+        return literal
+    return _literal_reading(code_as_words, literal)
+
+
+def _formulaic_matches(rule: str, text: str, code_as_words: str) -> tuple[PhraseMatch, ...]:
     family = _FORMULAIC_RULES[rule]
+    literal = _formulaic_literal(rule, code_as_words)
     matches = [
         PhraseMatch(text[match.start():match.end()], 0.0, match.start())
-        for match in phrase_family_matches(family.patterns, _formulaic_scope(rule, text), family.literal)
+        for match in phrase_family_matches(family.patterns, _formulaic_scope(rule, text), literal)
     ]
     return _non_overlapping_matches(matches)
 
 
 def _line_number(text: str, start: int) -> int:
-    return text.count("\n", 0, start) + 1
+    return _line_at(text, start)
+
+
+@lru_cache(maxsize=2)
+def _source_lines(source: str) -> tuple[str, ...]:
+    return tuple(source.splitlines())
 
 
 def _source_snippet(line: str, phrase: str) -> str:
@@ -456,13 +532,13 @@ def _finding_detail(path: str, item: FindingMatch) -> str:
     assert item.density is not None
     return (
         f"Marker density is {item.density:.1f} per 1,000 words "
-        f"(threshold {WEIGHTED_DENSITY_THRESHOLD:g}); {item.match.phrase!r} at offset {item.match.start} has weight {item.match.weight:g} in {path}"
+        f"(threshold {WEIGHTED_DENSITY_THRESHOLD:g}), and {item.match.phrase!r} at offset {item.match.start} has weight {item.match.weight:g} in {path}"
     )
 
 
 def _finding(context: ScanText, item: FindingMatch) -> FindingDict:
     line_number = _line_number(context.visible, item.match.start)
-    source_lines = context.source.splitlines()
+    source_lines = _source_lines(context.source)
     source_line = source_lines[line_number - 1] if source_lines else ""
     finding = Finding(
         family="english",
@@ -471,7 +547,7 @@ def _finding(context: ScanText, item: FindingMatch) -> FindingDict:
         detail=_finding_detail(context.path, item),
         force=True,
         snippet=_source_snippet(source_line, item.match.phrase),
-        action="Replace the phrase with a concrete statement.",
+        action=action_text("slop_phrase", "any"),
         path=None,
         severity=None,
         tool_use_id=None,
@@ -490,22 +566,34 @@ def _weighted_findings(context: ScanText) -> list[FindingDict]:
     ]
 
 
+def _record_shapes(
+    shapes: dict[str, set[int]], rule: str, matches: tuple[PhraseMatch, ...],
+) -> None:
+    residue = SHAPE_RESIDUES.get(rule)
+    if residue is not None:
+        shapes[residue] = {
+            offset
+            for shape in matches
+            for offset in range(shape.start, shape.start + len(shape.phrase))
+        }
+
+
 def _formulaic_findings(context: ScanText) -> Iterator[FindingDict]:
     visible = phrase_text(context.visible)
-    shapes = {}
+    code_as_words = phrase_text(context.code_as_words)
+    shapes: dict[str, set[int]] = {}
     for rule in _FORMULAIC_RULES:
-        matches = _formulaic_matches(rule, visible)
-        if rule in {"throat_clearing_opener", "meta_commentary"}:
-            residue = "throat_clearing_idiom" if rule == "throat_clearing_opener" else "meta_commentary_idiom"
-            shapes[residue] = {i for m in matches for i in range(m.start, m.start + len(m.phrase))}
-        for match in matches:
-            if match.start in shapes.get(rule, ()):
-                continue
-            yield _finding(context, FindingMatch(rule, match, None))
+        matches = _formulaic_matches(rule, visible, code_as_words)
+        _record_shapes(shapes, rule, matches)
+        covered = shapes.get(rule, set())
+        yield from (
+            _finding(context, FindingMatch(rule, match, None))
+            for match in matches if match.start not in covered
+        )
 
 
 def scan_slop_phrases(path: str, text: str, _config: Mapping[str, object]) -> list[FindingDict]:
-    context = ScanText(path, text, _visible_text(text))
+    context = _scan_text(path, text)
     findings = _weighted_findings(context)
     findings.extend(_formulaic_findings(context))
     return findings

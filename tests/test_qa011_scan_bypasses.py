@@ -4,7 +4,7 @@ import unittest
 
 
 TEMP = "/" + "tmp"
-PASSIVE = (DENY, ["passive_voice"])
+PASSIVE_OBSERVED = ((None, ["passive_voice"]), [("passive_voice", "would_block")])
 PATH_FOUND = (DENY, ["hard_coded_path"])
 PATH_NOTED = (None, ["hard_coded_system_path"])
 TAP_DISGUISE = "1..1\nok 1 We utilize this for the parser.\n# step one - then two; three\n  note: done: twice: again: later\n"
@@ -74,14 +74,17 @@ class CodeInsideIgnoredLogs(OutputFolderHome):
 
 
 class PassiveVoiceBesideCommandNames(OutputFolderHome):
-    def verdict(self, sentence):
-        return self.write(PLAIN, "docs/notes.md", "# Notes\n\n" + sentence + "\n")
+    def observed(self, sentence):
+        verdict = self.write(PLAIN, "docs/notes.md", "# Notes\n\n" + sentence + "\n")
+        return verdict, self.ledger_outcomes("passive_voice")
 
-    def test_passive_that_opens_a_list_of_plain_clauses_is_refused(self):
-        self.assertEqual(self.verdict("The budget was cut, staff left and morale fell."), PASSIVE)
+    def test_passive_that_opens_a_list_of_plain_clauses_is_reported_without_a_deny(self):
+        """Observable behavior is an operation or a state that helps a client reach one of its goals."""
+        self.assertEqual(self.observed("The budget was cut, staff left and morale fell."), PASSIVE_OBSERVED)
 
-    def test_passive_followed_by_a_hyphen_glued_to_a_word_is_refused(self):
-        self.assertEqual(self.verdict("The report was written -quickly by the team."), PASSIVE)
+    def test_passive_followed_by_a_hyphen_glued_to_a_word_is_reported_without_a_deny(self):
+        """Observable behavior is an operation or a state that helps a client reach one of its goals."""
+        self.assertEqual(self.observed("The report was written -quickly by the team."), PASSIVE_OBSERVED)
 
 
 class LongShellFunctionsWithMisleadingBraces(InMemoryHookCase):

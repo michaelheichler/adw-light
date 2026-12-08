@@ -55,20 +55,24 @@ def fallback_hollow_verdict(case, relative, content):
 
 class PythonHollowTestWithTodo(unittest.TestCase):
     def test_test_without_assertion_and_a_well_formed_todo_is_denied_as_hollow_at_the_def(self):
+        """The test fails when a real bug enters the code it exercises."""
         returned = written_by_test_writer(self, "tests/test_export.py", python_test(WELL_FORMED_TODO))
-        self.assertEqual(returned, (0, DENY, (("added_comment", 3), ("hollow_test", 1))))
+        self.assertEqual(returned, (0, DENY, (("hollow_test", 1),)))
 
     def test_todo_that_mentions_assert_does_not_count_as_an_assertion(self):
+        """A test must verify what the code does for its client, never how it does it."""
         returned = written_by_test_writer(self, "tests/test_export.py", python_test(ASSERT_WORD_TODO))
-        self.assertEqual(returned, (0, DENY, (("added_comment", 3), ("hollow_test", 1))))
+        self.assertEqual(returned, (0, DENY, (("hollow_test", 1),)))
 
     def test_test_with_a_real_assert_and_a_todo_gets_no_hollow_row(self):
+        """Observable behavior is an operation or a state that helps a client reach one of its goals."""
         returned = written_by_test_writer(self, "tests/test_export.py", python_test(WELL_FORMED_TODO, "assert run() == 1"))
-        self.assertEqual(returned, (0, DENY, (("added_comment", 3),)))
+        self.assertEqual(returned, (0, None, ()))
 
     def test_writer_outside_the_test_agent_gets_the_hollow_row_beside_the_write_gate(self):
+        """Feed input, check the return value."""
         returned = verdict(self, "tests/test_export.py", python_test(WELL_FORMED_TODO))
-        self.assertEqual(returned, (0, DENY, (("added_comment", 3), ("hollow_test", 1), ("test_write_gate", 1))))
+        self.assertEqual(returned, (0, DENY, (("hollow_test", 1), ("test_write_gate", 1))))
 
 
 class JavaScriptHollowTestWithTodo(unittest.TestCase):

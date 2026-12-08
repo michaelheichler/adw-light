@@ -3,6 +3,7 @@ import zipfile
 
 CORE = ("tree_sitter", "0.26.1")
 PACK = ("tree_sitter_language_pack", "1.25.2")
+YAML = ("PyYAML", "6.0.4")
 WHEEL_TAG = "Wheel-Version: 1.0\nGenerator: t12\nRoot-Is-Purelib: true\nTag: py3-none-any\n"
 FAKE_PACK = """from pathlib import Path
 
@@ -140,6 +141,7 @@ def make_wheelhouse(scratch, *, core="wheel", reachable=True):
     wheelhouse.mkdir()
     pack = FAKE_PACK if reachable else FAKE_PACK + UNREACHABLE_DOWNLOAD
     build_wheel(wheelhouse, PACK, {"tree_sitter_language_pack/__init__.py": pack})
+    build_wheel(wheelhouse, YAML, {"yaml/__init__.py": ""})
     if core == "wheel":
         build_wheel(wheelhouse, CORE, {"tree_sitter/__init__.py": ""})
     elif core == "sdist":

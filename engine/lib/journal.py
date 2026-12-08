@@ -16,6 +16,7 @@ from . import (
     session_state,
 )
 from .baseline import committed_text
+from .catalog_actions import notice_text
 from .imported_baseline import Snapshot
 from .language_policy import Kind
 from .document_hunks import changed_hunks, hunk_chars
@@ -308,6 +309,12 @@ def _preserve_omitted_patterns(
         pattern_counts[identity] = max(pattern_counts.get(identity, 0), marker.get("pattern_candidate_count", 0))
 
 
+def _pattern_counts(rows: list) -> dict[str, int]:
+    return _retained_counts([
+        row for row in rows if isinstance(row, dict) and row.get("role") == "pattern"
+    ])
+
+
 def _overflow_markers(
     state: dict,
     target: str,
@@ -318,9 +325,7 @@ def _overflow_markers(
 ) -> dict[str, dict[str, Any]]:
     markers = _stored_overflow(state)
     all_counts, digests, turns = _overflow_counts(all_rows)
-    pattern_counts = _retained_counts([
-        row for row in all_rows if isinstance(row, dict) and row.get("role") == "pattern"
-    ])
+    pattern_counts = _pattern_counts(all_rows)
     _preserve_omitted_patterns(markers, all_counts, pattern_counts, target, digest, digests)
     markers.pop(target, None)
     retained_counts = _retained_counts(retained_rows)
@@ -496,17 +501,14 @@ def _require_complete(state: dict, project: str | Path | None) -> None:
     for marker in _stored_overflow(state).values():
         identity = marker.get("path_identity")
         if identity == OVERFLOW_SENTINEL:
-            raise ValueError("candidate journal overflow metadata is full; start a new session to recover omitted files")
+            raise ValueError(notice_text("journal_full"))
         if not isinstance(identity, str) or not identity or not isinstance(marker.get("turn_id"), str):
-            raise ValueError("current-session journal overflow state is malformed")
+            raise ValueError(notice_text("journal_damaged"))
         if not review_scope.is_project_file(identity, project):
             continue
         count, omitted = marker.get("candidate_count"), marker.get("omitted_count")
         counts = f" ({count} candidates, {omitted} omitted)" if type(count) is int and type(omitted) is int else ""
-        raise ValueError(
-            f"the current-session journal was truncated for {identity[:512]}{counts}; "
-            "re-edit the affected file with fewer candidates before retrying"
-        )
+        raise ValueError(notice_text("journal_truncated", identity=identity[:512], counts=counts))
 
 
 def _complete_state(session_id: str, state_root: str | Path | None, project: str | Path | None) -> dict:

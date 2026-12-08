@@ -8,7 +8,7 @@ from collections import Counter
 from pathlib import Path
 from typing import NamedTuple
 
-from lib.cd_landing import LandedCommand, ShellScope, landed_commands
+from lib.cd_landing import LandedCommand, LandingStart, ShellScope, landed_commands
 from lib import git_facts, imported_baseline, payloads, reporting, tests_policy, wording_debt
 from lib.config import payload_hook_config, resolve_outcome
 from lib.git_alias_bodies import CHECKED_INLINE_ALIAS, alias_commands, inline_alias
@@ -59,6 +59,7 @@ from lib.shell_self_protection import (
 from lib.shell_scripts import changed_script_inputs
 from lib.shell_test_targets import (
     OUTER_START,
+    GateOptions,
     Scope,
     gated_paths,
     only_files,
@@ -221,7 +222,7 @@ def _command_gate(payload: dict, cfg: dict, turn_id: str, settings_for: WriteCon
         return allow()
     cwd = payload.get("cwd") or "."
     _note_first_seen(payload, cwd, cfg)
-    findings = command_findings(command, cfg, cwd=cwd) + target_findings(command, cfg, cwd=cwd)
+    findings = command_findings(command, cwd=cwd) + target_findings(command, cfg, cwd=cwd)
     findings += nested_target_findings(command, cfg, cwd) + _test_findings(payload, cfg, settings_for)
     debt = [row for row in findings if row["rule"] in wording_debt.RULES]
     findings = [row for row in findings if row["rule"] not in wording_debt.RULES]
@@ -287,7 +288,7 @@ def _located(targets: list[str], cwd: Path) -> list[Located]:
                 located.append(Located(target, False, False))
             continue
         for start, cdpath in starts[target]:
-            variants = landed_commands(target, cwd, start=start, cdpath=cdpath)
+            variants = landed_commands(target, cwd, LandingStart(start, cdpath))
             if variants is None:
                 located.append(Located(target, False, False))
             else:
@@ -326,7 +327,7 @@ def _gathered(
         scope = Scope(cwd, directories, outer=outer and not deferred, created=created)
         named_writes = _shell_targets(target, cwd, created=created)
         texts.update({path: text for path, text in named_writes.items() if not deferred or Path(path).is_absolute()})
-        paths = gated_paths(target, scope, landed=landed, staged=staged, unnamed=unnamed)
+        paths = gated_paths(target, scope, GateOptions(landed, staged, unnamed))
         paths_by_location = {payloads.resolved_path(path, cwd): path for path in paths}
         writes.update(paths_by_location.keys())
         named.update(_named_paths(target, scope, landed=landed))

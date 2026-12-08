@@ -14,6 +14,7 @@ try:
     from ._source_strings import locate
     from ._text_function import is_transformation
     from ._ui_locators import LINK_TEXT_CONSTANTS, is_locator, selector_text, selects
+    from ..catalog_actions import action_text
     from ..test_units import PYTHON
 except ImportError:
     from test_rules import Hit, Rule, RuleSet, Unit, file_lines, module_scopes, module_tree
@@ -24,6 +25,7 @@ except ImportError:
     from test_rules._source_strings import locate
     from test_rules._text_function import is_transformation
     from test_rules._ui_locators import LINK_TEXT_CONSTANTS, is_locator, selector_text, selects
+    from catalog_actions import action_text
     from test_units import PYTHON
 
 RULE = "wording_assertion"
@@ -218,21 +220,16 @@ def _rule(name: str, detail: str, action: str) -> Rule:
 RULE_SET = RuleSet(
     rules=(
         _rule(RULE, "Test expects a prose sentence, so a wording edit turns it red while the code still works",
-              "Assert the behavior behind the text, such as a decision field, a rule id, or an exit code. "
-              "Delete the test when it checks only wording."),
+              action_text(RULE)),
         _rule(EXCEPTION_RULE,
               "Test matches the message of an exception or warning, so a wording edit turns it red while the code still works",
-              "Pass check= to pytest.raises with a callable that tests the exception fields, or raise a more "
-              "specific exception type. With unittest, use assertRaises and test the fields of the caught exception."),
+              action_text(EXCEPTION_RULE)),
         _rule(LOG_RULE, "Test expects a sentence from captured logs, so a wording edit turns it red while the code still works",
-              "Assert the log level, the logger name, and the structured fields passed through extra, and leave "
-              "the message text alone."),
+              action_text(LOG_RULE)),
         _rule(LOCATION_RULE, "Test expects a file and line value typed out as a literal, so it breaks when the fixture moves",
-              "Build the file and line value from the fixture variable, for example with an f-string over the "
-              "fixture path and the line the fixture defines."),
+              action_text(LOCATION_RULE)),
         _rule(LOCATOR_RULE, "Test finds a UI element by its visible prose, so a copy edit turns it red while the page still works",
-              "Find the element by a test id or by its role, for example getByTestId or getByRole, and leave the "
-              "visible text out of the locator."),
+              action_text(LOCATOR_RULE)),
     ),
     check=check,
 )

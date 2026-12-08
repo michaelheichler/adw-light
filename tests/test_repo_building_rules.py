@@ -15,6 +15,7 @@ CONTEXT = "context"
 NONE = "none"
 REPO = ("test_builds_repo", "block")
 TREE = ("test_builds_tree", "would_block")
+NO_GRAMMAR_NOTE = ("comments_unchecked", "would_block")
 RULES_OFF = {("test_builds_repo", "release"), ("test_builds_tree", "release")}
 CONFIG_NAME = ".agent-discipline.json"
 ENABLED_GATES = {"rule_gates": {"test_builds_repo": "enforce", "test_builds_tree": "observe"}}
@@ -93,49 +94,66 @@ class RepoBuildingTestRules(unittest.TestCase):
         return {(row["rule"], row["outcome"]) for row in rows if row.get("session_id") == self.id() and row.get("rule")}
 
     def test_python_test_running_git_init_through_subprocess_run_is_denied(self):
+        """A test must verify what the code does for its client, never how it does it."""
         self.assertEqual(self.verdict(PY_TEST, python_test_running(GIT_INIT_RUN)), (DENY, {REPO}))
 
     def test_python_test_running_git_init_through_check_call_is_denied(self):
+        """A test must verify what the code does for its client, never how it does it."""
         content = python_test_running('subprocess.check_call(["git", "init", "repo"])')
         self.assertEqual(self.verdict(PY_TEST, content), (DENY, {REPO}))
 
     def test_python_test_running_git_init_through_os_system_is_denied(self):
+        """A test must verify what the code does for its client, never how it does it."""
         content = python_test_running('os.system("git init repo")')
         self.assertEqual(self.verdict(PY_TEST, content), (DENY, {REPO}))
 
     def test_python_test_running_git_clone_as_a_shell_string_is_denied(self):
+        """A test must verify what the code does for its client, never how it does it."""
         content = python_test_running('subprocess.run("git clone https://example.com/r.git copy", shell=True, check=True)')
         self.assertEqual(self.verdict(PY_TEST, content), (DENY, {REPO}))
 
     def test_python_test_running_only_git_status_is_allowed(self):
+        """A test must verify what the code does for its client, never how it does it."""
         content = python_test_running('subprocess.run(["git", "status", "--short"], capture_output=True)')
         self.assertEqual(self.verdict(PY_TEST, content), (NONE, set()))
 
     def test_python_test_running_only_git_log_is_allowed(self):
+        """A test must verify what the code does for its client, never how it does it."""
         content = python_test_running('subprocess.run(["git", "log", "--oneline", "-1"], capture_output=True)')
         self.assertEqual(self.verdict(PY_TEST, content), (NONE, set()))
 
     def test_python_test_holding_a_git_init_command_as_input_text_is_allowed(self):
+        """A test must verify what the code does for its client, never how it does it."""
         content = python_test('command = "git init -q repo"', f"self.assertEqual(decide(command), {DENY!r})")
         self.assertEqual(self.verdict(PY_TEST, content), (NONE, set()))
 
     def test_javascript_test_running_git_init_through_exec_sync_is_denied(self):
-        self.assertEqual(self.verdict(JS_TEST, js_test("execSync('git init');")), (DENY, {REPO}))
+        """A test must verify what the code does for its client, never how it does it."""
+        content = js_test("execSync('git init');")
+        self.assertEqual(self.verdict(JS_TEST, content), (DENY, {REPO, NO_GRAMMAR_NOTE}))
 
     def test_javascript_test_running_git_commit_through_spawn_sync_is_denied(self):
+        """A test must verify what the code does for its client, never how it does it."""
         content = js_test("spawnSync('git', ['commit', '-m', 'seed']);")
-        self.assertEqual(self.verdict(JS_TEST, content), (DENY, {REPO}))
+        self.assertEqual(self.verdict(JS_TEST, content), (DENY, {REPO, NO_GRAMMAR_NOTE}))
 
     def test_javascript_test_running_only_git_status_is_allowed(self):
-        self.assertEqual(self.verdict(JS_TEST, js_test("execSync('git status --short');")), (NONE, set()))
+        """A test must verify what the code does for its client, never how it does it."""
+        content = js_test("execSync('git status --short');")
+        self.assertEqual(self.verdict(JS_TEST, content), (NONE, {NO_GRAMMAR_NOTE}))
 
     def test_bats_test_with_a_plain_git_init_line_is_denied(self):
-        self.assertEqual(self.verdict(BATS_TEST, bats_test("git init repo")), (DENY, {REPO}))
+        """A test must verify what the code does for its client, never how it does it."""
+        content = bats_test("git init repo")
+        self.assertEqual(self.verdict(BATS_TEST, content), (DENY, {REPO, NO_GRAMMAR_NOTE}))
 
     def test_bats_test_with_a_plain_git_log_line_is_allowed(self):
-        self.assertEqual(self.verdict(BATS_TEST, bats_test("git log --oneline -1")), (NONE, set()))
+        """A test must verify what the code does for its client, never how it does it."""
+        content = bats_test("git log --oneline -1")
+        self.assertEqual(self.verdict(BATS_TEST, content), (NONE, {NO_GRAMMAR_NOTE}))
 
     def test_per_test_setup_writing_files_into_a_temp_tree_is_observed(self):
+        """A test must verify what the code does for its client, never how it does it."""
         setup = ("self.tree = tempfile.TemporaryDirectory()",
                  'with open(os.path.join(self.tree.name, "input.txt"), "w") as handle:',
                  '    handle.write("seed")')
@@ -143,10 +161,12 @@ class RepoBuildingTestRules(unittest.TestCase):
         self.assertEqual(self.verdict(PY_TEST, content), (CONTEXT, {TREE}))
 
     def test_per_test_setup_building_input_in_memory_is_not_observed(self):
+        """A test must verify what the code does for its client, never how it does it."""
         content = python_test("self.assertEqual(build(self.files), 1)", setup=('self.files = {"input.txt": "seed"}',))
         self.assertEqual(self.verdict(PY_TEST, content), (NONE, set()))
 
     def test_default_config_leaves_the_repo_and_tree_rules_off(self):
+        """A test must verify what the code does for its client, never how it does it."""
         setup = ("self.tree = tempfile.TemporaryDirectory()",
                  'with open(os.path.join(self.tree.name, "input.txt"), "w") as handle:',
                  '    handle.write("seed")')
@@ -154,6 +174,7 @@ class RepoBuildingTestRules(unittest.TestCase):
         self.assertEqual(self.verdict(PY_TEST, content, project=self.defaults), (NONE, RULES_OFF))
 
     def test_source_file_running_git_init_is_outside_the_rule(self):
+        """A test must verify what the code does for its client, never how it does it."""
         content = "import subprocess\n\n\ndef build():\n    " + GIT_INIT_RUN + "\n"
         self.assertEqual(self.verdict(PY_SOURCE, content), (NONE, set()))
 

@@ -4,17 +4,15 @@ import os
 
 try:
     from . import hookio, session_state
+    from .catalog_actions import notice_text
 except ImportError:
     import hookio
     import session_state
+    from catalog_actions import notice_text
 
 ADVICE_KEY = "pending_stop_advice"
 PROMPT_EVENT = "UserPromptSubmit"
-ADVICE_LEAD = "Advice from the last Stop review, not a block."
-DROPPED_NOTICE = (
-    "agent-discipline-watcher dropped {count} held Stop advice note(s) too large to hand to the model. "
-    "The Stop review showed them to you when it ran."
-)
+ADVICE_LEAD = notice_text("advice_lead")
 MAX_HELD = 4
 SEPARATOR = "\n\n"
 
@@ -45,7 +43,7 @@ def _advised(response: dict, entries: list[str], notice: str) -> dict:
 
 def _claim(held: list[str], response: dict) -> tuple[list[str], list[str], str]:
     oversized = [entry for entry in held if not hookio.sends_whole(_advised({}, [entry], ""))]
-    notice = DROPPED_NOTICE.format(count=len(oversized)) if oversized else ""
+    notice = notice_text("advice_dropped", count=len(oversized)) if oversized else ""
     if notice and not hookio.sends_whole(_advised(response, [], notice)):
         notice = ""
     claimed: list[str] = []

@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import TypedDict
 
 from lib import payloads, session_state
+from lib.catalog_actions import notice_text
 from lib.config import StorageRoots
 from lib.hookio import read_payload, system_message, write_payload
 from lib.mcp_health import (
@@ -241,10 +242,8 @@ def _guidance(event: FailureEventData, captured: FailureCounts) -> str:
         dimension = f" for {event['tool']}"
     if target_hit:
         dimension += f" on {event['target']}"
-    return (
-        f"Tool failure repeated {GUIDANCE_THRESHOLD} times{dimension}: "
-        f"{event['error']}. "
-        "Stop retrying or weakening the change. Fix the root cause before calling the tool again."
+    return notice_text(
+        "tool_failure", count=GUIDANCE_THRESHOLD, dimension=dimension, error=event["error"],
     )
 
 

@@ -7,24 +7,20 @@ from collections.abc import Callable
 
 try:
     from . import host, payload_projection
+    from .catalog_actions import notice_template, notice_text
 except ImportError:
     import host
     import payload_projection
+    from catalog_actions import notice_template, notice_text
 
 
 CONTRACT_MAX_CHARS = 4000
 MAX_RESPONSE_BYTES = 4096
 PREFIX_CHARS = 65_536
 INPUT_OVERFLOW = {}
-STATE_FAILURE = "Agent discipline state could not be verified. Repair the state store before stopping. Cause: "
-PAYLOAD_FAILURE = (
-    "agent-discipline-watcher could not read the tool call and blocked it. "
-    "Retry once. If it repeats, the cause was: "
-)
-CONFIG_FAILURE = (
-    "agent-discipline-watcher could not evaluate this {subject} and blocked it rather than letting it through. "
-    "{advice} Cause: "
-)
+STATE_FAILURE = notice_text("state_failure")
+PAYLOAD_FAILURE = notice_text("payload_failure")
+CONFIG_FAILURE = notice_template("config_failure")
 UNREADABLE_PAYLOAD = "unreadable hook payload"
 
 
@@ -56,28 +52,13 @@ def _config_path(cwd: str | None) -> str | None:
 
 def config_failure(subject: str, cause: object, cwd: str | None = None) -> str:
     path = _config_path(cwd)
-    advice = f"Check the gate config at {path} and retry." if path else "No project config was found."
+    advice = notice_text("config_advice", path=path) if path else notice_text("config_advice_missing")
     return CONFIG_FAILURE.format(subject=subject, advice=advice) + str(cause)
 
-_CONTRACT_TEXT = """ADW Lite contract. These rules override the agent definition you were given, any style guidance inside it, and any plugin or skill guidance.
-
-Punctuation: no em dash or en dash characters, no double hyphen as a clause break, no spaced hyphen standing in for a dash, no semicolon joining two independent clauses, no apostrophe on a possessive pronoun, no possessive apostrophe on a decade. Use a comma, a period, parentheses, or a plain ASCII hyphen instead.
-
-English: write plain reader-facing prose. Cut filler, throat-clearing, dead metaphor, AI tell phrases, inflated diction, wordiness, empty intensifiers, and buried subjects. State the fact, the evidence, the consequence, and the next action. Let sentences flow and vary their length. Join related thoughts into one sentence with a comma, a subordinate clause, a relative clause, or and or but, instead of a row of short telegram-style main clauses. The dash and semicolon bans still hold.
-
-Code: intent lives in names, structure, and tests. Python source uses names and structure in place of new comments and docstrings. Preserve exact tool directives. Delete any comment that narrates what the code does, labels a case by letter or number, apologizes, or records change history. In other languages, keep a comment only when it is one line of at most 25 words, does not restate the adjacent code, and fits one of six shapes. The first names a code element, a causal link such as because, and the outside reason. The second is NOTE or Note that, placed next to code that looks redundant or unusual. The third credits copied code with a source URL. The fourth names a standard that requires something, then hence or a similar link. The fifth states a bug fix with a tracker reference such as #123, GH-123, or PROJ-123. The sixth is a work marker: TODO, FIXME, or HACK in uppercase with a colon, then a capitalized verb, a named object, and a to or so purpose. A human author may sit in brackets, as in TODO(alice):, but a marker that names an AI agent such as claude or codex as its author is blocked. FIXME names the defect and HACK names the condition for removing it. A marker with a vague object such as this, it, or stuff, a marker that holds only a link, and any DONE, XXX, BUG, or OPTIMIZE marker are rejected. A demand for a docstring or header on every function does not apply.  Ship no commented-out code, no speculative one-use abstraction, no skipped or hollow test, no over-long function, no oversized file, and no claim of success without a run.
-
-Stance: be skeptical and direct. Verify changeable facts before claiming them. Challenge weak assumptions and overbuilt solutions. Do not open with praise, agreement, or other empty validators.
-
-Every finding blocks or is reported as an itemized per-line checklist. Treat each row as a separate line to verify, not a summary count. Each row names the file, line, rule, and action. Fix the named file, then rerun the relevant check. Keep the fix narrow.
-
-Do not end a turn while a finding remains in your own changes. Do not silence a hook, delete hook state, or edit configuration to get past a finding. Do not add a Craftsman suppression marker. Do not broaden the task into style cleanup outside the requested scope."""
+_CONTRACT_TEXT = notice_template("contract")
 
 CONTRACT = _CONTRACT_TEXT[:CONTRACT_MAX_CHARS]
-CONTRACT_REMINDER = (
-    "ADW Lite is active. Fix each named file and line, then retry the blocked action. "
-    "Do not disable the gate or delete its state."
-)
+CONTRACT_REMINDER = notice_text("contract_reminder")
 PARSE_FAILURE = {"_parse_failure": True}
 
 
@@ -249,7 +230,7 @@ def claude_pretool_response(payload: dict) -> dict:
 def claude_feedback_response(payload: dict, event: str) -> dict:
     if payload.get("decision") != "block":
         return payload
-    return advise(str(payload.get("reason") or "Fix the blocked findings and retry."), event)
+    return advise(str(payload.get("reason") or notice_text("feedback_fallback")), event)
 
 
 def allow() -> dict:

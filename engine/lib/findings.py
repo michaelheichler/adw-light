@@ -49,7 +49,7 @@ _FINDING_KEYS = frozenset({
 })
 _REQUIRED_KEYS = frozenset(_RequiredFindingDict.__annotations__)
 BLOCK_RULES = frozenset({
-    "unresolved_doc_reference", "added_docstring", "throat_clearing_opener", "meta_commentary",
+    "throat_clearing_opener", "meta_commentary",
     "low_sentence_variance", "uniform_paragraph_endings", "oversized_list", "three_item_list",
     "choppy_sentences", "de_parataxis", "de_uniform_rhythm", "de_uniform_paragraphs",
     "prose_colon", "de_repeated_connector", "de_exclamation_staccato", "dash_cluster",
@@ -57,7 +57,16 @@ BLOCK_RULES = frozenset({
     "assert_in_loop", "if_statements_in_tests", "multiple_act_sections_in_unit_test",
     "wording_assertion", "wording_exception_match", "wording_log_assertion", "literal_location",
     "test_principle_citation", "test_builds_repo", "wording_ui_locator", "hard_coded_path", "agent_marker_author",
+    "doc_comment_size", "doc_sentence_length", "doc_paragraph_length", "doc_contraction",
+    "doc_progressive_tense", "doc_present_perfect",
 })
+
+
+def _try_reject_unsupported_keys(row: FindingDict) -> None:
+    unexpected = set(row) - _FINDING_KEYS
+    if unexpected:
+        names = ", ".join(sorted(unexpected))
+        raise ValueError(f"finding has unsupported keys: {names}")
 
 
 @dataclass(frozen=True, slots=True)
@@ -108,10 +117,7 @@ class Finding:
 
     @classmethod
     def from_dict(cls, row: FindingDict) -> Finding:
-        unexpected = set(row) - _FINDING_KEYS
-        if unexpected:
-            names = ", ".join(sorted(unexpected))
-            raise ValueError(f"finding has unsupported keys: {names}")
+        _try_reject_unsupported_keys(row)
         try:
             return cls(
                 family=row["family"],

@@ -7,12 +7,14 @@ from collections.abc import Iterable, Iterator
 from typing import TYPE_CHECKING
 
 try:
+    from .catalog_actions import action_text
     from .code_units import UnitRow, unit_scan
     from .comment_free import comment_free_lines
     from .findings import VerdictKind, finding_row, spanning
     from .language_views import merged_findings
     from .scan_lines import _line_or_blank
 except ImportError:
+    from catalog_actions import action_text
     from code_units import UnitRow, unit_scan
     from comment_free import comment_free_lines
     from findings import VerdictKind, finding_row, spanning
@@ -64,7 +66,7 @@ def _hollow_rows(context: _ScanContext, rows: Iterable[UnitRow]) -> list[dict]:
     return [
         spanning(finding_row(
             "code", "hollow_test", row.line, "Test body has no assertion in " + context.path,
-            _line_or_blank(context.lines, row.line), "Add an assertion or delete the hollow test.",
+            _line_or_blank(context.lines, row.line), action_text("hollow_test"),
         ), row.end)
         for row in rows
     ]
@@ -180,7 +182,7 @@ def _hollow_test_line_findings(path: str, line_number: int, line: str) -> list[d
         line_number,
         "Test body has no assertion in " + path,
         line,
-        "Add an assertion or delete the hollow test.",
+        action_text("hollow_test"),
     )]
 
 
@@ -191,26 +193,20 @@ def _scan_hollow_test_blocks(path: str, lines: list[str], code_lines: list[str])
         code_lines = lines
     while index < len(lines):
         line = lines[index]
-        stripped = line.strip()
-        match = TEST_START_RE.match(line)
-        if not match:
-            index += 1
-            continue
-        if PASS_WORD_RE.search(stripped):
+        if not TEST_START_RE.match(line) or PASS_WORD_RE.search(line.strip()):
             index += 1
             continue
         block, next_index = _test_block(code_lines, index)
         if block and not any(ASSERT_RE.search(part) for part in block):
-            findings.append(spanning(finding_row(
-                "code",
-                "hollow_test",
-                index + 1,
-                "Test body has no assertion in " + path,
-                line,
-                "Add an assertion or delete the hollow test.",
-            ), max(next_index, index + 1)))
+            findings.append(_hollow_block_row(path, line, index, next_index))
         index = max(next_index, index + 1)
     return findings
+
+
+def _hollow_block_row(path: str, line: str, index: int, next_index: int) -> dict:
+    detail = "Test body has no assertion in " + path
+    row = finding_row("code", "hollow_test", index + 1, detail, line, action_text("hollow_test"))
+    return spanning(row, max(next_index, index + 1))
 
 
 def _indented_test_body(lines: list[str], start: int, indent: int) -> tuple[list[str], int]:

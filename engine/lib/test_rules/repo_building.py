@@ -9,11 +9,13 @@ from ._expectations import dotted
 
 try:
     from ..brace_functions import block_ends, masked_code
+    from ..catalog_actions import action_text
     from ..shell_syntax import _command_word_index
     from ..shell_text import shell_tokens, shell_words
     from ..test_units import table_language
 except ImportError:
     from brace_functions import block_ends, masked_code
+    from catalog_actions import action_text
     from shell_syntax import _command_word_index
     from shell_text import shell_tokens, shell_words
     from test_units import table_language
@@ -98,7 +100,10 @@ def _tree_write(setup):
             targets = node.targets if isinstance(node, ast.Assign) else [node.optional_vars]
             temp = any(isinstance(n, ast.Call) and dotted(n.func).split(".")[-1] in {"TemporaryDirectory", "mkdtemp"} for n in ast.walk(value))
             if temp or _uses_root(value, roots):
-                roots.update(dotted(t) for t in targets if isinstance(t, (ast.Name, ast.Attribute)))
+                roots.update(
+                    dotted(target) for target in targets
+                    if isinstance(target, (ast.Name, ast.Attribute))
+                )
         if isinstance(node, ast.Call) and _writes_into(node, roots):
             return node.lineno
     return None
@@ -116,7 +121,9 @@ def _writes_into(call, roots):
     method = isinstance(call.func, ast.Attribute) and _uses_root(call.func, roots)
     slot = 0 if method else 1
     mode = mode or (_literal(call.args[slot]) if len(call.args) > slot else "")
-    return any(c in mode for c in "wax+") and (method or bool(call.args and _uses_root(call.args[0], roots)))
+    return any(char in mode for char in "wax+") and (
+        method or bool(call.args and _uses_root(call.args[0], roots))
+    )
 
 
 def _python(text):
@@ -127,7 +134,7 @@ def _python(text):
     for node in ast.walk(tree):
         if isinstance(node, (ast.Import, ast.ImportFrom)):
             prefix = node.module + "." if isinstance(node, ast.ImportFrom) and node.module else ""
-            names.update({a.asname or a.name: prefix + a.name for a in node.names})
+            names.update({alias.asname or alias.name: prefix + alias.name for alias in node.names})
     for node in ast.walk(tree):
         if isinstance(node, ast.Call) and _runs_git(node, names):
             yield REPO, node.lineno
@@ -190,5 +197,5 @@ def file_rows(path, text):
     return _set_findings(RULE_SET, unit, text)
 
 
-RULE_SET = RuleSet((Rule(REPO, "Test creates or changes a Git repository", "Pass repository input in memory.", "off"),
-                    Rule(TREE, "Setup writes files into a temporary directory", "Keep setup data in memory.", "off")), check)
+RULE_SET = RuleSet((Rule(REPO, "Test creates or changes a Git repository", action_text(REPO), "off"),
+                    Rule(TREE, "Setup writes files into a temporary directory", action_text(TREE), "off")), check)

@@ -71,3 +71,35 @@ The full run scanned 55299 rows. Java blocking precision came out at 0.9033, fro
 | typescript | 316 | 284 | 0.8987 |
 
 The engine reads no SQL line comments, so the SQL rate says nothing about the rule. The rule blocked 973 of the 974 Eclipse `$NON-NLS-1$` markers in the Pascarella directive rows, which a directive check should let through.
+
+## Results on 2026-12-07
+
+Status: final for release 0.1.5, measured on main `9368371` on 2026-12-08.
+
+The run used `python3 tools/comment_bench.py measure --rows measure/comment/sample` and scanned 2880 rows. Java blocking precision came out at 0.9073 and recall at 0.9837, from 798 blocked rows with a why or what label. Of those, 724 are what rows and 74 are why rows.
+
+| Source | Precision | Recall |
+| --- | --- | --- |
+| dome | 0.8754 | 0.9931 |
+| nlbse2024 | 0.9213 | 0.9801 |
+| pascarella | 0.9406 | 0.9744 |
+
+The wrong-block rate per language counts blocked rows over all rows that should pass, as in the 2026-11-23 table. The engine reads no SQL line comments, so the SQL rate says nothing about the rule.
+
+| Language | Rows that should pass | Blocked | Rate |
+| --- | --- | --- | --- |
+| c | 61 | 60 | 0.9836 |
+| cpp | 54 | 49 | 0.9074 |
+| csharp | 65 | 64 | 0.9846 |
+| go | 72 | 72 | 1.0000 |
+| java | 288 | 232 | 0.8056 |
+| javascript | 171 | 163 | 0.9532 |
+| php | 108 | 88 | 0.8148 |
+| python | 599 | 411 | 0.6861 |
+| ruby | 59 | 45 | 0.7627 |
+| sql | 36 | 0 | 0.0000 |
+| typescript | 29 | 24 | 0.8276 |
+
+The count of blocked what rows went from 726 to 724. Tag-only comments now pass, so two rows that blocked before no longer block. The lead accepted this change.
+
+The extra C# block is a `//` line that holds an XML `<example><code>` fragment. One-word XML lines now count as prose (FX-6B known limit).

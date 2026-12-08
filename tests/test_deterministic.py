@@ -76,6 +76,12 @@ class DeterministicChecks(unittest.TestCase):
         return [(row["event"], row["rule"], row["outcome"]) for row in rows
                 if row["hook"] == "reply_scan" and row["session_id"] == self.session()]
 
+    def rule_outcomes(self):
+        ledger = self.root / "state" / "ledger" / "ledger.jsonl"
+        rows = [json.loads(line) for line in ledger.read_text(encoding="utf-8").splitlines() if line]
+        return [(row["rule"], row["outcome"]) for row in rows
+                if row.get("rule") and row.get("session_id") == self.session()]
+
     def capture_post_use(self, name):
         return self.hook("PostToolUse", host="codex", tool_name="Bash", tool_input={
             "command": f"codex exec --json > {shlex.quote(str(self.plain / name))}",
@@ -102,15 +108,21 @@ class DeterministicChecks(unittest.TestCase):
         self.assertEqual(([{}, {}], [("Stop", "banned_dash", "would_block")] * 2), (results, self.reply_scan_rows()))
 
     def test_native_edit_blocks_new_comments_and_allows_plain_code(self):
+        """Feed input, check the return value."""
         decisions = [self.edit_decision(new) for new in (
             "# Explain the DNS cache\ncache_size = 20000",
             "cache_size = 20000",
             "# DNS cache\ncache_size = 20000",
             "# Because the upstream TTL expires sooner.\ncache_size = 20000",
-            "cache_size = 20000#DNS cache",
         )]
 
-        self.assertEqual(["deny", None, "deny", "deny", "deny"], decisions)
+        self.assertEqual(["deny", None, "deny", "deny"], decisions)
+
+    def test_native_edit_with_a_glued_inline_comment_gets_the_shape_row_without_a_deny(self):
+        """Observable behavior is an operation or a state that helps a client reach one of its goals."""
+        decision = self.edit_decision("cache_size = 20000#DNS cache")
+
+        self.assertEqual((None, [("comment_shape", "would_block")]), (decision, self.rule_outcomes()))
 
     def test_edit_preserves_an_existing_inline_comment(self):
         result = self.hook("PreToolUse", tool_name="Edit", tool_input={

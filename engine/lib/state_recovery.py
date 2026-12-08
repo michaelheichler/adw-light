@@ -9,6 +9,11 @@ import time
 from pathlib import Path
 from typing import BinaryIO, TextIO
 
+try:
+    from .catalog_actions import notice_text
+except ImportError:
+    from catalog_actions import notice_text
+
 BACKUP_SUFFIX = ".bak"
 CORRUPT_SUFFIX = ".corrupt-"
 RECOVERY_KEY = "state_recovered"
@@ -147,10 +152,7 @@ def restored(path: Path) -> dict | None:
         pass
     aside = path.with_name(f"{path.name}{CORRUPT_SUFFIX}{time.time_ns()}")
     shutil.copyfile(path, aside)
-    notice = (
-        f"agent-discipline-watcher: the session state file was unreadable. ADW copied it to {aside} "
-        "and the last good copy was restored. Changes after that copy are lost."
-    )
+    notice = notice_text("state_recovered", aside=aside)
     state = {**backup, RECOVERY_KEY: notice}
     atomic_write(path, json.dumps(state, ensure_ascii=True))
     return state

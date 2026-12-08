@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory
 from unittest import mock
 from urllib.parse import urlsplit
 
-from in_memory_hook import DENY, PASSED, InMemoryHookCase
+from in_memory_hook import PASSED, InMemoryHookCase
 
 PROJECT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT / "engine"))
@@ -77,7 +77,7 @@ class UnAdjectiveHooks(InMemoryHookCase):
 
         self.assertEqual(response, {})
 
-    def test_real_passives_still_block(self) -> None:
+    def test_real_passives_are_still_reported_without_a_deny(self) -> None:
         """A test must verify what the code does for its client, never how it does it."""
         sentences = (
             "The file was changed.",
@@ -88,7 +88,7 @@ class UnAdjectiveHooks(InMemoryHookCase):
             with self.subTest(sentence=sentence):
                 verdict = self.write(self.work / f"notes-{number}.md", sentence)
 
-                self.assertEqual(verdict, (DENY, [PASSIVE]))
+                self.assertEqual(verdict, (None, [PASSIVE]))
 
 
 class UnAdjectiveScanner(unittest.TestCase):

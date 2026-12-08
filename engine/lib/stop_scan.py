@@ -19,6 +19,7 @@ from . import (
 from .baseline import (
     OutOfTime, baseline_mode, fits_deadline, remaining, split_fallback_with_snapshot, split_with_snapshot,
 )
+from .catalog_actions import notice_text
 from .config import resolve_outcome
 from .findings import Outcome, VerdictKind
 from .imported_baseline import Snapshot
@@ -36,7 +37,7 @@ INHERITED_FIELD = "inherited"
 REPORT_KEY = "stop_prose_reports"
 IGNORE_UNKNOWN_RULE = "ignore_fact_unknown"
 IGNORE_UNKNOWN_DETAIL = (
-    "Git could not say whether this file is ignored, so Stop leaves its prose unchecked."
+    "Git could not report the ignore status of this file, so Stop leaves its prose unchecked."
 )
 Split = Callable[[dict], tuple[list[dict], list[dict]]]
 
@@ -372,37 +373,59 @@ def rescan(paths: list[str], scan_paths: ScanPaths, cfg: dict, until: float,
            *, agent_id: str = "") -> Rescan:
     result = Rescan()
     listed = list(_scan_candidates(paths, scan_paths, result.clean))
-    candidates = iter(listed)
-    authored = _authored(cfg)
-    writer = Writer.for_agent(cfg, agent_id)
+    scan_run = _RescanRun(
+        cfg, scan_paths.directory, _authored(cfg), Writer.for_agent(cfg, agent_id),
+        until, clock, pause,
+    )
     facts = git_facts.query([path for _, path in listed], git_facts.LENGTH_ATTRIBUTES)
     sink = NotCheckedSink.for_hook(str(cfg.get("session_id") or ""), STOP_HOOK, cfg)
     for root, reason in facts.unchecked():
         sink.record([root], reason)
     with git_facts.gathered(facts):
-        for raw_path, path in candidates:
-            if raw_path in pause:
-                result.skipped.append(str(path))
-                result.paused.add(raw_path)
-                continue
-            left = until - clock()
-            try:
-                if left <= 0:
-                    raise OutOfTime
-                wrote = str(path_policy.anchored_identity(path, scan_paths.directory)) in authored
-                until_path = time.monotonic() + left
-                scanned = _owned_rows(path, cfg, until_path, agent_wrote=wrote, writer=writer)
-            except OutOfTime:
-                result.cut_left = left
-                result.skipped.extend([str(path), *(str(unchecked) for _, unchecked in candidates)])
-                result.cut = raw_path
-                break
-            result.existing.append(str(path))
-            result.findings.extend(scanned.blocking)
-            result.reports.append(scanned)
-            if not scanned.blocking:
-                result.clean.append(raw_path)
+        _scan_listed(scan_run, iter(listed), result)
     return result
+
+
+@dataclass(frozen=True, slots=True)
+class _RescanRun:
+    cfg: dict
+    directory: Path
+    authored: frozenset[str]
+    writer: Writer
+    until: float
+    clock: Callable[[], float]
+    pause: frozenset[str]
+
+
+def _scan_listed(
+    scan_run: _RescanRun, candidates: Iterator[tuple[str, Path]], result: Rescan,
+) -> None:
+    for raw_path, path in candidates:
+        if raw_path in scan_run.pause:
+            result.skipped.append(str(path))
+            result.paused.add(raw_path)
+            continue
+        left = scan_run.until - scan_run.clock()
+        try:
+            scanned = _timed_scan(scan_run, path, left)
+        except OutOfTime:
+            result.cut_left = left
+            result.skipped.extend([str(path), *(str(unchecked) for _, unchecked in candidates)])
+            result.cut = raw_path
+            break
+        result.existing.append(str(path))
+        result.findings.extend(scanned.blocking)
+        result.reports.append(scanned)
+        if not scanned.blocking:
+            result.clean.append(raw_path)
+
+
+def _timed_scan(scan_run: _RescanRun, path: Path, left: float) -> PathScan:
+    if left <= 0:
+        raise OutOfTime
+    wrote = str(path_policy.anchored_identity(path, scan_run.directory)) in scan_run.authored
+    until_path = time.monotonic() + left
+    return _owned_rows(path, scan_run.cfg, until_path, agent_wrote=wrote, writer=scan_run.writer)
 
 
 def skipped_reason(skipped: list[str]) -> str:
@@ -434,7 +457,6 @@ def _skip_notice(count: int, names: list[str]) -> str:
     named = ": " + ", ".join(names) if names else ""
     more = f" and {count - len(names)} more" if names and count > len(names) else ""
     tracked = "It stays" if count == 1 else "They stay"
-    return (
-        f"agent-discipline-watcher: Stop ran out of time. {count} {noun} not scanned{named}{more}. "
-        f"{tracked} tracked for the next Stop."
+    return notice_text(
+        "stop_skipped", count=count, noun=noun, named=named, more=more, tracked=tracked,
     )

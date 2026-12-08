@@ -6,21 +6,20 @@ from time import monotonic
 from typing import Any, NamedTuple
 
 try:
-    from .commit_inputs import COMMIT_WORD_RE, PLAIN_COMMIT, STALE_SCRIPT, UnreadableCommit
+    from .catalog_actions import notice_text
+    from .commit_inputs import COMMIT_WORD_RE, STALE_SCRIPT, UnreadableCommit
     from .shell_syntax import SHELL_C_INTERPRETERS, _basename, _payload_command_index
 except ImportError:
-    from commit_inputs import COMMIT_WORD_RE, PLAIN_COMMIT, STALE_SCRIPT, UnreadableCommit
+    from catalog_actions import notice_text
+    from commit_inputs import COMMIT_WORD_RE, STALE_SCRIPT, UnreadableCommit
     from shell_syntax import SHELL_C_INTERPRETERS, _basename, _payload_command_index
 
 MAX_STEPS = 150000
 MAX_SECONDS = 8.0
 MAX_ROUNDS = 3
-UNSETTLED = f"This command runs scripts in a loop that the commit gate cannot settle. {PLAIN_COMMIT}"
-TOO_LARGE = f"This command is too large for the commit gate to read in time. {PLAIN_COMMIT}"
-RUNNER_INPUT = (
-    "This command hands its input to a command runner such as xargs or find -exec, "
-    f"so the commit gate cannot read the command it runs. {PLAIN_COMMIT}"
-)
+UNSETTLED = notice_text("commit_unsettled")
+TOO_LARGE = notice_text("commit_too_large")
+RUNNER_INPUT = notice_text("commit_runner_input")
 INPUT_RUNNERS = frozenset({"xargs", "parallel"})
 FIND_ACTIONS = frozenset({"-exec", "-execdir", "-ok", "-okdir"})
 

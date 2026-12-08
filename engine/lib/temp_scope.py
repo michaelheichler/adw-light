@@ -17,15 +17,21 @@ try:
     from . import config as project_config
     from . import git_port
     from .path_policy import anchored, anchored_identity, exited_project, marked_project
-    from .shell_expansion import Expansions
-    from .shell_syntax import _bare, _basename, _command_word_index, _is_literal_token, _segments, _tokens, _without_redirects
+    from .shell_expansion import PLAIN_VALUE_RE, Expansions
+    from .shell_syntax import (
+        _bare, _basename, _command_word_index, _is_literal_token, _segments, _tokens,
+        _without_redirects, wrapper_directories,
+    )
     from .shell_text import shell_tokens
 except ImportError:
     import config as project_config
     import git_port
     from path_policy import anchored, anchored_identity, exited_project, marked_project
-    from shell_expansion import Expansions
-    from shell_syntax import _bare, _basename, _command_word_index, _is_literal_token, _segments, _tokens, _without_redirects
+    from shell_expansion import PLAIN_VALUE_RE, Expansions
+    from shell_syntax import (
+        _bare, _basename, _command_word_index, _is_literal_token, _segments, _tokens,
+        _without_redirects, wrapper_directories,
+    )
     from shell_text import shell_tokens
 
 FIXED_TEMP_ROOTS = ("/tmp", "/private/tmp", "/var/folders", "/private/var/folders")
@@ -34,6 +40,7 @@ LEADING_CD_SEPARATORS = frozenset({"&&", ";"})
 EXPANDING_RE = re.compile(r"[*?\[{\\$`]")
 MAX_DIRECTORY_CANDIDATES = 16
 OWNER_SCRATCH = "scratch_roots"
+TMPDIR_NAME = "TMPDIR"
 Directories = tuple[str, ...] | None
 Resolve = Callable[[str], "str | None"]
 
@@ -42,6 +49,11 @@ class _Walk(NamedTuple):
     cwd: Path | None
     resolve: Resolve | None
     created: frozenset[Path] = frozenset()
+
+
+class _WalkPlace(NamedTuple):
+    current: Directories
+    previous: Directories = None
 
 
 def _forms(path: Path) -> tuple[Path, ...]:
@@ -104,9 +116,29 @@ def scratch_session(cwd: Path) -> bool:
     )
 
 
-def literal_directory(word: str, home: str | os.PathLike[str] | None = None) -> str | None:
+def temp_variables() -> dict[str, str]:
+    tmpdir = os.environ.get("TMPDIR", "")
+    return {"TMPDIR": tmpdir} if PLAIN_VALUE_RE.fullmatch(tmpdir) else {}
+
+
+def is_tmpdir_kept(expansions: Expansions) -> bool:
+    return expansions.environment and TMPDIR_NAME not in expansions.touched
+
+
+def temp_landing(word: str, current: Path) -> Path | None:
+    directory = literal_directory(word, known=temp_variables())
+    if directory is None:
+        return None
+    landing = Path(os.path.realpath(current / directory))
+    return landing if landing.is_dir() and outside_project_temp(landing, current) else None
+
+
+def literal_directory(
+    word: str, home: str | os.PathLike[str] | None = None, *, known: dict[str, str] | None = None,
+) -> str | None:
     base = config_paths.home_root(home)
     variables = {"HOME": str(base)} if home is not None else {}
+    variables.update(known or {})
     directory = Expansions(variables, environment=False, well_known=False).path(word)
     if directory and word.startswith("~"):
         path = config_paths.home_relative(directory, base)
@@ -247,7 +279,7 @@ def leading_directory(command: str) -> str | None:
     if len(tokens) < 3 or tokens[0] != "cd" or tokens[2] not in LEADING_CD_SEPARATORS or _bare(tokens[1]).startswith("-"):
         return None
     changes = [segment for line in lines for segment in _segments(line) if _changes_directory(segment)]
-    return literal_directory(tokens[1]) if len(changes) == 1 else None
+    return literal_directory(tokens[1], known=temp_variables()) if len(changes) == 1 else None
 
 
 def trusted_directory(command: str, cwd: str | os.PathLike[str] | None) -> str | None:
@@ -302,13 +334,47 @@ def joined_paths(paths: list[str], folders: Directories) -> list[str]:
     return anchored + [os.path.normpath(os.path.join(folder, path)) for path in relative for folder in folders or ()]
 
 
+def wrapped_directories(
+    segment: list[str], folders: Directories, resolve: Resolve | None = None,
+) -> Directories:
+    for word in wrapper_directories(segment):
+        target = None if word is None else _operand_folder(word, resolve)
+        if target is None or folders is None:
+            return None
+        folders = tuple(sorted({os.path.normpath(Path(folder) / target) for folder in folders}))
+    return folders
+
+
 def _walked_directories(segments: list[list[str]], start: Directories, walk: _Walk) -> list[Directories]:
-    current = start
+    place = _WalkPlace(start)
     found: list[Directories] = []
     for segment in segments:
-        found.append(current)
-        current = _after_directory_change(segment, current, walk)
+        found.append(place.current)
+        place = _next_walk_place(segment, place, walk)
     return found
+
+
+def _next_walk_place(segment: list[str], place: _WalkPlace, walk: _Walk) -> _WalkPlace:
+    if _is_previous_directory_cd(segment):
+        return _WalkPlace(place.previous, place.current)
+    reached = _after_directory_change(segment, place.current, walk)
+    if not _changes_directory(segment):
+        return place._replace(current=reached)
+    current = place.current
+    known = reached is not None and current is not None
+    certain = known and (reached == current or not set(current or ()) & set(reached or ()))
+    return _WalkPlace(reached, current if certain else None)
+
+
+def _is_previous_directory_cd(segment: list[str]) -> bool:
+    words = [_bare(word) for word in _without_redirects(segment)]
+    index = _command_word_index(words)
+    if index >= len(words) or _basename(words[index]) != "cd":
+        return False
+    operands = words[index + 1:]
+    while operands[:1] in (["-L"], ["-P"]):
+        operands = operands[1:]
+    return operands in (["-"], ["--", "-"])
 
 
 def _after_directory_change(segment: list[str], current: Directories, walk: _Walk) -> Directories:
@@ -370,7 +436,11 @@ def _cd_target(words: list[str], resolve: Resolve | None) -> str | None:
         return None
     if not operands:
         return str(config_paths.home_root())
-    folder = resolve(operands[0]) if resolve is not None else (_bare(operands[0]) if _plain_path(operands[0]) else None)
+    return _operand_folder(operands[0], resolve)
+
+
+def _operand_folder(word: str, resolve: Resolve | None) -> str | None:
+    folder = resolve(word) if resolve is not None else (_bare(word) if _plain_path(word) else None)
     return None if folder is None else os.path.expanduser(os.fspath(folder))
 
 

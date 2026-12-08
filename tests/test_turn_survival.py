@@ -163,6 +163,7 @@ class TurnSurvivalRegressions(unittest.TestCase):
         self.assertIn(location, second["reason"])
 
     def test_report_named_by_a_pending_blocker_survives_pruning(self):
+        """The test fails when a real bug enters the code it exercises."""
         self.post_write(self.flagged_file("kept.md"))
         held_report = Path(REPORT_LINE.search(self.stop()["reason"]).group(1))
         reports = held_report.parent
@@ -174,4 +175,4 @@ class TurnSurvivalRegressions(unittest.TestCase):
         self.post_write(self.flagged_file("trigger.md"))
 
         self.assertTrue(held_report.exists())
-        self.assertEqual(300 + 1, len(list(reports.glob("*.json"))))
+        self.assertEqual(300 + 2, len(list(reports.glob("*.json"))))

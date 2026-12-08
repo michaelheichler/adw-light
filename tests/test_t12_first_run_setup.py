@@ -10,8 +10,13 @@ from pathlib import Path
 from t12_wheelhouse import make_wheelhouse
 
 TREE = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(TREE / "engine"))
+
+from lib import config_roots, first_run, language_index, linguist_update
+
 ENTRY = TREE / "adw_light.py"
 SETUP = TREE / "engine" / "setup_env.py"
+GO_AND_PYTHON = ["go", "python"]
 SCRUBBED_ENV = ("CLAUDE_PLUGIN_ROOT", "ADW_STATE_ROOT", "ADW_CODEX_HOOK", "ADW_PYTHON", "ADW_ALLOW_PROTECTED_EDIT")
 FAKE_PYTHON = '#!/bin/sh\ncase "$*" in *version_info*) echo "{major} {minor}"; exit 0;; esac\nexit 1\n'
 VENV_PYTHON = """#!/bin/sh
@@ -98,6 +103,11 @@ def install_dir(home):
     return home / ".adw-lite" / "install"
 
 
+def mark_linguist_checked(home):
+    cache = config_roots.cache_root(home) / language_index.LINGUIST_CACHE_DIR
+    linguist_update.try_mark_checked(linguist_update.stamp_path(cache), time.time())
+
+
 def setup_record(home):
     return json.loads((install_dir(home) / "setup.json").read_text(encoding="utf-8"))
 
@@ -132,21 +142,23 @@ class Scratch(unittest.TestCase):
 
 
 class GrammarSelectionTests(Scratch):
-    def test_a_python_and_go_project_fetches_only_the_go_grammar(self):
+    def test_a_python_and_go_project_fetches_the_go_and_python_grammars(self):
+        """Observable behavior is an operation or a state that helps a client reach one of its goals."""
         make_project(self.project, ["a.py", "main.go"])
         env = offline_env(self.home, make_wheelhouse(self.scratch), ADW_PYTHON=sys.executable)
         result = run_setup(env, self.project)
         record = setup_record(self.home)
         self.assertEqual((result.returncode, record["status"], record["build"], record["requested"],
                           record["fetched"], record["grammars"], downloads(self.home)),
-                         (0, "ready", "wheel", ["go"], ["go"], ["go"], ["go"]))
+                         (0, "ready", "wheel", GO_AND_PYTHON, GO_AND_PYTHON, GO_AND_PYTHON, GO_AND_PYTHON))
 
     def test_a_ready_setup_writes_one_ledger_row_with_its_outcome(self):
+        """Act, then check the state of the system under test or its collaborators through the public API."""
         make_project(self.project, ["a.py", "main.go"])
         run_setup(offline_env(self.home, make_wheelhouse(self.scratch), ADW_PYTHON=sys.executable), self.project)
         rows = setup_rows(self.home)
-        self.assertEqual([(row["event"], row["status"], row["build"], row["requested"], row["fetched"])
-                          for row in rows], [("setup", "ready", "wheel", ["go"], ["go"])])
+        self.assertEqual([(row["event"], row["status"], row["build"], row["requested"], row["fetched"], row["linguist"])
+                          for row in rows], [("setup", "ready", "wheel", GO_AND_PYTHON, GO_AND_PYTHON, "failed")])
 
     def test_paths_outside_a_git_repo_add_each_grammar(self):
         """A test must verify what the code does for its client, never how it does it."""
@@ -157,6 +169,7 @@ class GrammarSelectionTests(Scratch):
                          ["go", "java", "javascript", "kotlin", "php", "ruby", "rust", "swift"])
 
     def test_a_new_language_in_a_ready_setup_fetches_only_that_grammar(self):
+        """The test fails when a real bug enters the code it exercises."""
         make_project(self.project, ["a.py", "main.go"])
         env = offline_env(self.home, make_wheelhouse(self.scratch), ADW_PYTHON=sys.executable)
         run_setup(env, self.project)
@@ -164,7 +177,7 @@ class GrammarSelectionTests(Scratch):
         run_setup(env, self.project)
         record = setup_record(self.home)
         self.assertEqual((record["requested"], record["fetched"], record["grammars"], downloads(self.home)),
-                         (["rust"], ["rust"], ["go", "rust"], ["go", "rust"]))
+                         (["rust"], ["rust"], ["go", "python", "rust"], ["go", "python", "rust"]))
 
 
 class NamedLanguageTests(Scratch):
@@ -314,12 +327,13 @@ class SessionStartTests(Scratch):
         return offline_env(self.home, wheelhouse, CLAUDE_PLUGIN_ROOT=str(TREE), **extra)
 
     def test_a_plugin_session_start_runs_setup_in_the_background(self):
+        """Act, then check the state of the system under test or its collaborators through the public API."""
         make_project(self.project, ["a.py", "main.go"])
         result = session_start(self.plugin_env(make_wheelhouse(self.scratch), ADW_PYTHON=sys.executable),
                                self.project)
         rows = wait_for_setup_row(self.home)
         self.assertEqual((result.returncode, type(json.loads(result.stdout)),
-                          [(row["status"], row["requested"]) for row in rows]), (0, dict, [("ready", ["go"])]))
+                          [(row["status"], row["requested"]) for row in rows]), (0, dict, [("ready", GO_AND_PYTHON)]))
 
     def test_a_session_start_outside_the_plugin_layer_starts_no_setup(self):
         make_project(self.project, ["main.go"])
@@ -353,7 +367,8 @@ class MalformedSetupRecordTests(Scratch):
         cls.wheelhouse = make_wheelhouse(root)
         run_setup(offline_env(ready_home, cls.wheelhouse, ADW_PYTHON=sys.executable),
                   make_project(root / "project", ["a.py", "main.go"]))
-        cls.ready = setup_record(ready_home)
+        cls.ready = {key: value for key, value in setup_record(ready_home).items()
+                     if key != first_run.LINGUIST_ATTEMPT_KEY}
         cls.venv = install_dir(ready_home) / "venv"
 
     def ready_setup(self):
@@ -415,9 +430,21 @@ class MalformedSetupRecordTests(Scratch):
         """Build fixtures with factory functions."""
         ready, env = self.ready_setup()
         self.seed(ready)
+        mark_linguist_checked(self.home)
         result = session_start(env, self.project)
         self.assertEqual((result.returncode, type(json.loads(result.stdout)),
                           (install_dir(self.home) / "setup.log").exists()), (0, dict, False))
+
+
+    def test_a_well_formed_ready_record_without_a_linguist_check_today_starts_the_setup_job(self):
+        """The test fails when a real bug enters the code it exercises."""
+        ready, env = self.ready_setup()
+        self.seed(ready)
+        result = session_start(env, self.project)
+        rows = wait_for_setup_row(self.home, seconds=60)
+        self.assertEqual((result.returncode, type(json.loads(result.stdout)),
+                          [(row["status"], row["requested"], row["linguist"]) for row in rows]),
+                         (0, dict, [("ready", [], "failed")]))
 
 
 class HookInterpreterTests(Scratch):

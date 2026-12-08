@@ -38,9 +38,6 @@ def long_bats_function():
 def bare_home(home):
     adw = home / ".adw-lite"
     (adw / "install").mkdir(parents=True)
-    failed = adw / "cache" / "grammars" / "failed"
-    failed.mkdir(parents=True)
-    (failed / BASH).touch()
     return home
 
 

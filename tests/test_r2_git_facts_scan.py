@@ -25,8 +25,11 @@ PRINCIPLE = (
     "A test must verify what the code does for its client, never how it does it."
 )
 CACHE_CONTENT = "cache payload\n"
-LONG_BODY = "value = 1\n" * 1000
-BEFORE_LONG_BODY = "value = 1\n" * 999
+SHORT_BODY = "value = 1\n"
+LONG_BODY = SHORT_BODY * 1000
+BEFORE_LONG_BODY = SHORT_BODY * 999
+GENERATED_BASH_NAME = "generated-bash.py"
+LINGUIST_GENERATED = {"linguist-generated": "set"}
 
 
 def rules_in(response):
@@ -71,7 +74,13 @@ class GitFactScanTests(unittest.TestCase):
         cls.state = cls.root / "state"
         cls.repo.mkdir()
         cls.home.mkdir()
+        cls.write_cache_files()
+        cls.write_attribute_and_ownership_files()
+        cls.write_generated_files()
+        cls.write_office_archive()
 
+    @classmethod
+    def write_cache_files(cls):
         cls.ignored_tool_path = cls.repo / "ignored-tool.v8"
         cls.ignored_tool_path.write_text(CACHE_CONTENT, encoding="utf-8")
         cls.cache_paths = tuple(
@@ -80,6 +89,8 @@ class GitFactScanTests(unittest.TestCase):
         for path in cls.cache_paths:
             path.write_text(CACHE_CONTENT, encoding="utf-8")
 
+    @classmethod
+    def write_attribute_and_ownership_files(cls):
         cls.attribute_paths = {
             "binary.cache": {"binary": "set"},
             "no-diff.cache": {"diff": "unset"},
@@ -87,16 +98,21 @@ class GitFactScanTests(unittest.TestCase):
         }
         for relative in cls.attribute_paths:
             (cls.repo / relative).write_text(CACHE_CONTENT, encoding="utf-8")
-
-        cls.generated_path = cls.repo / "generated.py"
-        cls.generated_path.write_text(LONG_BODY, encoding="utf-8")
-        (cls.repo / "generated-bash.py").write_text("value = 1\n", encoding="utf-8")
-        cls.header_path = cls.repo / "header.py"
-        cls.header_path.write_text("# DO NOT EDIT\n" + LONG_BODY, encoding="utf-8")
         cls.unowned_path = cls.repo / "unowned.cache"
         cls.owned_path = cls.repo / "owned.cache"
         cls.unowned_path.write_text(CACHE_CONTENT, encoding="utf-8")
         cls.owned_path.write_text(CACHE_CONTENT, encoding="utf-8")
+
+    @classmethod
+    def write_generated_files(cls):
+        cls.generated_path = cls.repo / "generated.py"
+        cls.generated_path.write_text(LONG_BODY, encoding="utf-8")
+        (cls.repo / GENERATED_BASH_NAME).write_text(SHORT_BODY, encoding="utf-8")
+        cls.header_path = cls.repo / "header.py"
+        cls.header_path.write_text("# DO NOT EDIT\n" + LONG_BODY, encoding="utf-8")
+
+    @classmethod
+    def write_office_archive(cls):
         cls.office_path = cls.repo / "marked.docx"
         document = (
             '<w:document xmlns:w="http://schemas.openxmlformats.org/'
@@ -128,7 +144,7 @@ class GitFactScanTests(unittest.TestCase):
     def ledger_rows(self, session):
         ledger = self.state / "ledger" / "ledger.jsonl"
         lines = ledger.read_text(encoding="utf-8").splitlines() if ledger.exists() else []
-        return [row for line in lines if (row := json.loads(line))["session_id"] == session]
+        return [row for line in lines if (row := json.loads(line)).get("session_id") == session]
 
     def view(self, *, index=None, disk=None, ignore=None, attributes=None, head=None):
         state = {"index": index or {}, "disk": disk or {}}
@@ -140,6 +156,19 @@ class GitFactScanTests(unittest.TestCase):
             state["revisions"] = {"base": head}
             state["refs"] = {"HEAD": "base"}
         return FakeGitView({"roots": {str(self.repo): state}})
+
+    def linguist_generated_view(self):
+        relative = self.generated_path.relative_to(self.repo).as_posix()
+        before = {relative: BEFORE_LONG_BODY, GENERATED_BASH_NAME: SHORT_BODY}
+        return self.view(
+            index=before,
+            disk={relative: LONG_BODY, GENERATED_BASH_NAME: SHORT_BODY},
+            attributes={
+                relative: LINGUIST_GENERATED,
+                GENERATED_BASH_NAME: LINGUIST_GENERATED,
+            },
+            head=before,
+        )
 
     def pre_write(self, view, session, path, content):
         return self.call(
@@ -328,20 +357,9 @@ class GitFactScanTests(unittest.TestCase):
 
     def test_linguist_generated_makes_length_findings_inherited(self):
         """A test must verify what the code does for its client, never how it does it."""
-        relative = self.generated_path.relative_to(self.repo).as_posix()
-        bash_relative = "generated-bash.py"
-        before = {relative: BEFORE_LONG_BODY, bash_relative: "value = 1\n"}
-        view = self.view(
-            index=before,
-            disk={relative: LONG_BODY, bash_relative: "value = 1\n"},
-            attributes={
-                relative: {"linguist-generated": "set"},
-                bash_relative: {"linguist-generated": "set"},
-            },
-            head=before,
-        )
+        view = self.linguist_generated_view()
         session = self.session("linguist-generated")
-        command = f"cat > {shlex.quote(bash_relative)} <<'EOF'\n{LONG_BODY}EOF"
+        command = f"cat > {shlex.quote(GENERATED_BASH_NAME)} <<'EOF'\n{LONG_BODY}EOF"
         pre_response = self.pre_bash(view, session, command)
         self.assertEqual(
             (None, frozenset({"file_too_long"})),

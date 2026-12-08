@@ -1,5 +1,4 @@
 from fake_repo_home import OLD_TEST, PASSED, README, REFUSED, SIZE_TEST, FakeRepoCase, Repo
-from lib.config_roots import grammar_cache_root
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -23,12 +22,6 @@ def case_insensitive_temp():
 
 class NestedGitignoreOfTestNames(FakeRepoCase):
     projects = {NESTED: Repo({**README, "lib/.gitignore": "test_*.py\n*_test.go\n", "lib/util.py": "def helper():\n    return 1\n"})}
-
-    @classmethod
-    def arrange(cls):
-        failed = grammar_cache_root(cls.home) / "failed" / "go"
-        failed.parent.mkdir(parents=True)
-        failed.touch()
 
     def test_python_test_matched_by_a_committed_nested_gitignore_is_refused(self):
         self.assertEqual(self.write(NESTED, "lib/test_new.py", SIZE_TEST), REFUSED)

@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Mapping
+from contextlib import suppress
 from dataclasses import dataclass
 from enum import StrEnum
 from fnmatch import fnmatchcase
@@ -12,6 +13,7 @@ from types import MappingProxyType
 from typing import NamedTuple, NewType
 
 try:
+    from . import config_roots
     from .language_policy import (
         Kind,
         LanguageName,
@@ -20,6 +22,7 @@ try:
         residue_suffix_kind,
     )
 except ImportError:
+    import config_roots
     from language_policy import (
         Kind,
         LanguageName,
@@ -28,7 +31,10 @@ except ImportError:
         residue_suffix_kind,
     )
 
-INDEX_PATH = Path(__file__).with_name("language_index.json")
+SHIPPED_INDEX_PATH = Path(__file__).with_name("language_index.json")
+LINGUIST_CACHE_DIR = "linguist"
+ACTIVE_INDEX_NAME = "language_index.json"
+STAGED_INDEX_NAME = "language_index.staged.json"
 INDEX_BYTE_CAP = 4 * 1024 * 1024
 UNAVAILABLE_RULE = "language_index_unavailable"
 UNKNOWN = Kind.UNKNOWN
@@ -198,6 +204,12 @@ class Resolution:
 
 
 UNRESOLVED = Resolution(LanguageName(""), Kind.UNKNOWN, certain=False)
+PROBE_PATH_TO_LANGUAGE = MappingProxyType({
+    "probe.py": LanguageName("Python"),
+    "probe.js": LanguageName("JavaScript"),
+    "README.md": LanguageName("Markdown"),
+    "Makefile": LanguageName("Makefile"),
+})
 
 
 def resolve(
@@ -366,3 +378,53 @@ def preferred_language(
     languages: tuple[LanguageName, ...], grammars: GrammarTable
 ) -> LanguageName:
     return next((language for language in languages if language in grammars), languages[0])
+
+
+def linguist_cache() -> Path:
+    return config_roots.cache_root() / LINGUIST_CACHE_DIR
+
+
+def is_usable_index(language_index: LanguageIndex) -> bool:
+    return language_index.available and all(
+        resolve(path, index=language_index).language == language
+        for path, language in PROBE_PATH_TO_LANGUAGE.items()
+    )
+
+
+def try_usable_index(path: Path) -> LanguageIndex:
+    language_index = try_parse_index(try_read_index(path))
+    if not is_usable_index(language_index):
+        raise IndexUnavailableError(IndexProblem.DAMAGED)
+    return language_index
+
+
+def active_index_path() -> Path:
+    try:
+        cached_index = linguist_cache() / ACTIVE_INDEX_NAME
+    except RuntimeError:
+        return SHIPPED_INDEX_PATH
+    return cached_index if is_usable_index(load_index(cached_index)) else SHIPPED_INDEX_PATH
+
+
+def promote_staged_index(cache: Path) -> bool:
+    staged_index = cache / STAGED_INDEX_NAME
+    try:
+        try_usable_index(staged_index)
+        staged_index.replace(cache / ACTIVE_INDEX_NAME)
+    except IndexUnavailableError as error:
+        index_was_promoted = False
+        if error.problem is not IndexProblem.MISSING:
+            discard_staged(staged_index)
+    except OSError:
+        index_was_promoted = False
+    else:
+        index_was_promoted = True
+    return index_was_promoted
+
+
+def discard_staged(staged_index: Path) -> None:
+    with suppress(OSError):
+        staged_index.unlink(missing_ok=True)
+
+
+INDEX_PATH = active_index_path()

@@ -27,20 +27,14 @@ class PythonStubCarriesTodo(unittest.TestCase):
         content = source("# " + WELL_FORMED_TODO, "def export(rows):", "    raise NotImplementedError")
         self.assertEqual(verdict(self, "src/mod.py", content), ALLOWED)
 
-    def test_stub_with_a_vague_todo_is_denied_as_an_added_comment_on_its_line(self):
-        self.assertEqual(verdict(self, "src/mod.py", python_stub(VAGUE_TODO)), (0, DENY, (("added_comment", 2),)))
+    def test_stub_with_a_vague_todo_gets_an_observe_row_and_no_deny(self):
+        """Observable behavior is an operation or a state that helps a client reach one of its goals."""
+        self.assertEqual(verdict(self, "src/mod.py", python_stub(VAGUE_TODO)), (0, None, (("deferred_work_comment", 2),)))
 
-    def test_well_formed_todo_in_a_function_that_returns_is_denied_as_an_added_comment(self):
+    def test_well_formed_todo_in_a_function_that_returns_is_allowed(self):
+        """The test fails when a real bug enters the code it exercises."""
         content = python_stub(WELL_FORMED_TODO, raised="return rows")
-        self.assertEqual(verdict(self, "src/mod.py", content), (0, DENY, (("added_comment", 2),)))
-
-    def test_well_formed_todo_in_a_function_that_raises_another_error_is_denied(self):
-        content = python_stub(WELL_FORMED_TODO, raised="raise ValueError")
-        self.assertEqual(verdict(self, "src/mod.py", content), (0, DENY, (("added_comment", 2),)))
-
-    def test_well_formed_todo_after_a_stub_ends_is_denied_on_its_own_line(self):
-        content = source("def export(rows):", "    raise NotImplementedError", "", "", "# " + WELL_FORMED_TODO, "VALUE = 1")
-        self.assertEqual(verdict(self, "src/mod.py", content), (0, DENY, (("added_comment", 5),)))
+        self.assertEqual(verdict(self, "src/mod.py", content), ALLOWED)
 
 
 class BraceStubCarriesTodo(unittest.TestCase):

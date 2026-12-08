@@ -6,8 +6,10 @@ from pathlib import Path
 
 try:
     from . import config_roots as config_paths
+    from .catalog_actions import notice_text
 except ImportError:
     import config_roots as config_paths
+    from catalog_actions import notice_text
 from typing import NamedTuple
 
 PLUGIN_NAME = "adw-light"
@@ -105,12 +107,9 @@ def notice(found: list[Copy], own: Path | None = None) -> str:
     current = release_of(own if own is not None else own_root())
     running = _dotted(current) if current else "this release"
     listed = "\n".join(f"- {_dotted(copy.release)} as the {copy.label} at {copy.root}" for copy in found)
-    return (
-        f"ADW Lite found a different engine beside {running}. "
-        f"Check which copy each host uses.\n{listed}"
-    )
+    return notice_text("copies_found", running=running, listed=listed)
 
 
 def status_lines(home: Path | None = None) -> list[str]:
     rows = [f"  {_dotted(copy.release)} {copy.label}: {copy.root}" for copy in copies(home)]
-    return ["ADW copies on this machine:", *rows] if rows else ["ADW copies on this machine: none found"]
+    return [notice_text("copies_header"), *rows] if rows else [notice_text("copies_none")]

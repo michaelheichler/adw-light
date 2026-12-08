@@ -133,14 +133,16 @@ class OlderRulesStillBlock(ShapeGate):
         self.assert_denied_by(outcome, ("what_comment",))
         self.assert_observed_only(outcome, SHAPE, 1)
 
-    def test_python_comment_that_restates_the_next_line_is_denied_as_added_and_what_comment(self):
+    def test_python_comment_that_restates_the_next_line_is_denied_as_a_what_comment(self):
+        """The test fails when a real bug enters the code it exercises."""
         outcome = self.write("increment.py", py_function("# increment i", "return value + 1"))
-        self.assert_denied_by(outcome, ("added_comment", "what_comment"))
+        self.assert_denied_by(outcome, ("what_comment",))
         self.assert_observed_only(outcome, SHAPE, 1)
 
     def test_python_docstring_with_a_note_and_hence_is_still_denied_as_a_docstring(self):
+        """Observable behavior is an operation or a state that helps a client reach one of its goals."""
         outcome = self.write("note.py", py_function('"""Note that i may be None, hence the check."""', "return value"))
-        self.assert_denied_by(outcome, ("added_docstring", "what_docstring"))
+        self.assert_denied_by(outcome, ("what_docstring",))
 
     def test_multi_line_doc_block_holding_an_attribution_is_still_denied(self):
         outcome = self.write("DocBlock.java", source(

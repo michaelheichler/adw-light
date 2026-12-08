@@ -23,22 +23,9 @@ class Delivery(NamedTuple):
     def tokens(self):
         return set(re.findall(r"#?[\w-]+", self.context))
 
-    def sentence_words(self):
-        return [set(re.findall(r"\w+", sentence)) for sentence in re.split(r"(?<=\.)\s+", self.context)]
-
     def sentences_deleting_markers(self):
         sentences = re.split(r"(?<=\.)\s+", self.context)
         return [sentence for sentence in sentences if {"Delete", "marker"} <= set(re.findall(r"\w+", sentence))]
-
-    def non_python_comment_rules(self):
-        return [
-            ({"other", "languages"} <= words, "25" in words)
-            for words in self.sentence_words()
-            if {"other", "languages"} <= words or ("only" in words and words & {"comment", "comments"})
-        ]
-
-    def python_comment_bans(self):
-        return [words for words in self.sentence_words() if {"Python", "comments", "docstrings"} <= words]
 
 
 class ContractDelivery(unittest.TestCase):
@@ -65,26 +52,22 @@ class ContractDelivery(unittest.TestCase):
         return self.deliver("SessionStart", source="startup")
 
     def test_a_new_session_learns_every_comment_shape_and_work_marker_tag(self):
+        """Assert on behavior the name or literal produces."""
         delivery = self.session_start()
         self.assertEqual((delivery.exit_code, (SHAPE_TOKENS | REJECTED_TAGS) - delivery.tokens()), (0, set()))
 
     def test_a_subagent_receives_the_same_contract_as_a_new_session(self):
+        """Feed input, check the return value."""
         subagent = self.deliver("SubagentStart", agent_type="adw-test-writer", agent_id="probe")
         self.assertEqual((subagent.exit_code, subagent.context), (0, self.session_start().context))
 
     def test_no_contract_sentence_deletes_every_work_marker(self):
+        """Feed input, check the return value."""
         delivery = self.session_start()
         self.assertEqual((delivery.exit_code, delivery.sentences_deleting_markers()), (0, []))
 
-    def test_other_languages_get_the_shape_rule_as_their_only_comment_limit(self):
-        delivery = self.session_start()
-        self.assertEqual((delivery.exit_code, delivery.non_python_comment_rules()), (0, [(True, True)]))
-
-    def test_python_source_keeps_its_ban_on_new_comments_and_docstrings(self):
-        delivery = self.session_start()
-        self.assertEqual((delivery.exit_code, len(delivery.python_comment_bans())), (0, 1))
-
     def test_the_contract_reaches_the_agent_without_clipping(self):
+        """Feed input, check the return value."""
         context = self.session_start().context
         self.assertEqual((len(context) < CONTEXT_CAP, context.rstrip()[-1:]), (True, "."))
 

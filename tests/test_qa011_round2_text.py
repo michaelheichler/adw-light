@@ -1,11 +1,12 @@
+import json
 import unittest
 
 from fake_repo_home import FakeRepoCase, Repo
-from in_memory_hook import DENY, PASSED, PRINCIPLE, TEST_WRITER, InMemoryHookCase
+from in_memory_hook import PASSED, PRINCIPLE, TEST_WRITER, InMemoryHookCase
 
 
 TEMP = "/" + "tmp"
-PASSIVE = (DENY, ["passive_voice"])
+PASSIVE_OBSERVED = ((None, ["passive_voice"]), [("passive_voice", "would_block")])
 PATH_NOTED = (None, ["hard_coded_system_path"])
 CACHE_SCRIPT = "scripts/cache.sh"
 CACHE_TEST = "tests/test_cache.py"
@@ -21,14 +22,21 @@ def path_test(literal):
 
 
 class PassiveBeforeAFlagAndAByPhrase(InMemoryHookCase):
-    def verdict(self, sentence):
-        return self.write(self.work / "docs/notes.md", "# Notes\n\n" + sentence + "\n")
+    def observed(self, sentence):
+        verdict = self.write(self.work / "docs/notes.md", "# Notes\n\n" + sentence + "\n")
+        ledger = (self.state / "ledger" / "ledger.jsonl").read_text(encoding="utf-8").splitlines()
+        rows = map(json.loads, ledger)
+        outcomes = sorted({(row["rule"], row["outcome"]) for row in rows
+                           if row.get("session_id") == self.session() and row.get("rule") == "passive_voice"})
+        return verdict, outcomes
 
-    def test_passive_with_a_glued_flag_and_a_by_phrase_is_refused(self):
-        self.assertEqual(self.verdict("The budget was cut -a lot by the board."), PASSIVE)
+    def test_passive_with_a_glued_flag_and_a_by_phrase_is_reported_without_a_deny(self):
+        """Observable behavior is an operation or a state that helps a client reach one of its goals."""
+        self.assertEqual(self.observed("The budget was cut -a lot by the board."), PASSIVE_OBSERVED)
 
-    def test_passive_with_a_short_flag_and_a_by_phrase_is_refused(self):
-        self.assertEqual(self.verdict("The plan was set -x by the lead."), PASSIVE)
+    def test_passive_with_a_short_flag_and_a_by_phrase_is_reported_without_a_deny(self):
+        """Observable behavior is an operation or a state that helps a client reach one of its goals."""
+        self.assertEqual(self.observed("The plan was set -x by the lead."), PASSIVE_OBSERVED)
 
 
 class TempLiteralsThatLeaveATrackedPrefix(FakeRepoCase):

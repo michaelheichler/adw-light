@@ -9,15 +9,17 @@ from typing import NamedTuple
 
 try:
     from . import git_port
+    from .catalog_actions import notice_text
     from .commit_command_words import _payload_command_index
-    from .commit_inputs import PLAIN_COMMIT, InvalidCommitFolder, RelocatedCommit, UnreadableCommit, is_dynamic
+    from .commit_inputs import InvalidCommitFolder, RelocatedCommit, UnreadableCommit, is_dynamic
     from .commit_segments import is_assignment as _is_assignment
     from .path_policy import anchored
     from .shell_syntax import WRAPPER_COMMANDS, _basename
 except ImportError:
     import git_port
+    from catalog_actions import notice_text
     from commit_command_words import _payload_command_index
-    from commit_inputs import PLAIN_COMMIT, InvalidCommitFolder, RelocatedCommit, UnreadableCommit, is_dynamic
+    from commit_inputs import InvalidCommitFolder, RelocatedCommit, UnreadableCommit, is_dynamic
     from commit_segments import is_assignment as _is_assignment
     from path_policy import anchored
     from shell_syntax import WRAPPER_COMMANDS, _basename
@@ -31,16 +33,13 @@ GIT_LOCATION_ENV_VARS = frozenset({"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR",
 CONFIG_ENV_PREFIXES = ("GIT_", "HOME", "XDG_CONFIG_HOME")
 CHDIR_FLAGS = {"env": ("-C", "--chdir"), "sudo": ("-D", "--chdir")}
 BUILTIN_VERBS = frozenset(["add", "am", "annotate", "apply", "archive", "bisect", "blame", "branch", "bundle", "cat-file", "check-attr", "check-ignore", "checkout", "cherry", "cherry-pick", "clean", "clone", "commit", "commit-tree", "config", "count-objects", "describe", "diff", "diff-files", "diff-index", "diff-tree", "difftool", "fetch", "for-each-ref", "format-patch", "fsck", "gc", "grep", "hash-object", "help", "init", "log", "ls-files", "ls-remote", "ls-tree", "maintenance", "merge", "merge-base", "mv", "notes", "prune", "pull", "push", "range-diff", "read-tree", "rebase", "reflog", "remote", "repack", "replace", "rerere", "reset", "restore", "rev-list", "rev-parse", "revert", "rm", "shortlog", "show", "show-ref", "sparse-checkout", "stage", "stash", "status", "submodule", "switch", "symbolic-ref", "tag", "update-index", "update-ref", "var", "version", "whatchanged", "worktree", "write-tree"])
-LOCATION_OVERRIDE = (
-    "GIT_DIR, GIT_WORK_TREE, GIT_COMMON_DIR, or GIT_OBJECT_DIRECTORY changes the repository, "
-    "so the commit gate cannot tell which index it records. Commit without them."
-)
-DYNAMIC_INDEX = "The commit gate cannot establish which GIT_INDEX_FILE this command uses. Set a literal index path directly on git commit."
-DIRECTORY_MOVE = "env -C or sudo -D moves the commit into another directory. Run cd in its own step, then commit."
+LOCATION_OVERRIDE = notice_text("commit_location_override")
+DYNAMIC_INDEX = notice_text("commit_dynamic_index")
+DIRECTORY_MOVE = notice_text("commit_directory_move")
 RELOCATING_FLAGS = frozenset({"--git-dir", "--work-tree"})
 INIT_VALUE_FLAGS = frozenset({"-b", "--initial-branch", "--separate-git-dir", "--template", "--object-format", "--ref-format"})
-RELOCATING_FLAG = "--git-dir or --work-tree moves the commit to another repository or index. Commit without them."
-DYNAMIC_DIRECTORY = f"This command moves into a folder named by a variable or substitution, so the commit gate cannot tell which repository commits. {PLAIN_COMMIT}"
+RELOCATING_FLAG = notice_text("commit_relocating_flag")
+DYNAMIC_DIRECTORY = notice_text("commit_dynamic_directory")
 
 
 class GitCall(NamedTuple):
@@ -84,6 +83,12 @@ class _GitContext:
     initialized: frozenset[Path] = frozenset()
 
 
+class _VerbWords(NamedTuple):
+    verb: str
+    args: list[str]
+    flags: list[str]
+
+
 def _git_call(words: list[str], cwd: Path, created: frozenset[Path] = frozenset(),
               initialized: frozenset[Path] = frozenset()) -> GitCall | None:
     index = _payload_command_index(words)
@@ -110,7 +115,8 @@ def _resolved(git_words: list[str], context: _GitContext) -> GitCall | None:
     if located is None:
         return None
     location, cursor = located
-    verb, args, flags = git_words[cursor], git_words[cursor + 1:], git_words[1:cursor]
+    words = _VerbWords(git_words[cursor], git_words[cursor + 1:], git_words[1:cursor])
+    verb, args, flags = words
     if is_dynamic(verb):
         return None
     if verb == "commit" and any(flag.partition("=")[0] in RELOCATING_FLAGS for flag in flags):
@@ -126,6 +132,11 @@ def _resolved(git_words: list[str], context: _GitContext) -> GitCall | None:
         _require_folder(location)
         if verb not in BUILTIN_VERBS and location != context.cwd:
             _require_folder(context.cwd)
+    return _alias_call(location, words, context)
+
+
+def _alias_call(location: Path, words: _VerbWords, context: _GitContext) -> GitCall | None:
+    verb, args, flags = words
     alias = None if verb in BUILTIN_VERBS else _alias(verb, flags, context)
     if alias is None:
         return GitCall(location, verb, args)
@@ -171,8 +182,8 @@ def _require_folder(folder: Path) -> None:
         raise UnreadableCommit(DYNAMIC_DIRECTORY)
     if not folder.is_dir():
         if folder.exists():
-            raise InvalidCommitFolder(f"The path {folder} is not a folder.")
-        raise InvalidCommitFolder(f"The commit folder {folder} does not exist. Create it before running the commit.")
+            raise InvalidCommitFolder(notice_text("commit_not_folder", folder=folder))
+        raise InvalidCommitFolder(notice_text("commit_folder_missing", folder=folder))
 
 
 def _located_verb(git_words: list[str], cwd: Path) -> tuple[Path, int] | None:
@@ -220,7 +231,7 @@ def _alias(verb: str, flags: list[str], context: _GitContext) -> str | None:
 def _alias_env(verb: str, prefix: list[str]) -> dict[str, str]:
     assigned = dict(token.split("=", 1) for token in prefix if _is_assignment(token))
     if any(name.startswith(CONFIG_ENV_PREFIXES) and is_dynamic(value) for name, value in assigned.items()):
-        raise UnreadableCommit(f"This command sets git configuration from a shell variable, so the commit gate cannot resolve git {verb}. {PLAIN_COMMIT}")
+        raise UnreadableCommit(notice_text("commit_alias_env", verb=verb))
     return {**os.environ, **assigned}
 
 

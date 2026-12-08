@@ -18,6 +18,7 @@ try:
         test_units,
         tests_policy,
     )
+    from .catalog_actions import action_text
     from .config import contract_strings, effective_config
     from .findings import Finding
     from .git_errors import GitPortError
@@ -33,6 +34,7 @@ except ImportError:
     import session_state
     import test_units
     import tests_policy
+    from catalog_actions import action_text
     from config import contract_strings, effective_config
     from findings import Finding
     from git_errors import GitPortError
@@ -62,16 +64,13 @@ PARSE_OVERFLOWS = (MemoryError, RecursionError)
 STABLE_GAPS = frozenset({OVERSIZED, UNREADABLE})
 CACHED_GAPS = STABLE_GAPS | {PARSER_OVERFLOW, test_units.SYNTAX_ERROR}
 BUDGET_REASONS = frozenset({language_layer.SIZE_BUDGET, language_layer.TIME_BUDGET})
-ACTION = (
-    "Leave unchanged wording tests as they are. Check behavior when you add or change assertions. "
-    "The Full report lists every unit under units."
-)
+ACTION = action_text(RULE)
 UNKNOWN_DETAIL = "The project has existing wording tests. The gate could not read the write to "
 DEBT_DETAIL = "The project has {count} existing wording tests in {root}: {units}. Test write in "
 OMITTED_UNITS = ", and {count} more listed under units"
 GAP_DETAIL = "Test write the gate cannot count because the {language} parser could not read the file ({reason}), in "
 SCAN_GAP_DETAIL = "Test file the gate could not scan, left out of the wording test count: "
-GAP_ACTION = "Check this file by hand for wording assertions. The next scan counts it once the gate can read it."
+GAP_ACTION = action_text(GAP_RULE)
 
 
 class Shift(NamedTuple):

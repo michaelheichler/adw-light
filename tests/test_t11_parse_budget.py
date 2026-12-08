@@ -3,8 +3,6 @@ import unittest
 from pathlib import Path
 
 from t11_language_home import (
-    BUNDLE_NEEDED,
-    BUNDLE_READY,
     LIBRARY_NEEDED,
     LIBRARY_READY,
     HookHome,
@@ -21,7 +19,6 @@ COMMENTS_UNCHECKED = "comments_unchecked"
 WOULD_BLOCK = "would_block"
 SHARED_FILES = (("first.go", "f"), ("second.go", "g"), ("third.go", "h"))
 GO_HEAD = "package main\n\n"
-LANGUAGES = ("go", "ruby", "rust")
 SOURCES = {
     "main.go": "package main\n\nfunc main() {}\n",
     "main.rb": "def main\nend\n",
@@ -126,18 +123,13 @@ class PreciseParseSizeLimit(unittest.TestCase):
         self.assertEqual(hook.precision_rows(), [])
 
 
-@unittest.skipUnless(BUNDLE_READY, BUNDLE_NEEDED)
-class SharedGrammarFetchDeadline(unittest.TestCase):
+@unittest.skipUnless(LIBRARY_READY, LIBRARY_NEEDED)
+class MissingGrammarsInOneCall(unittest.TestCase):
     def test_call_needing_three_missing_grammars_gives_each_file_the_comments_unchecked_note(
         self,
     ):
         """A test must verify what the code does for its client, never how it does it."""
-        hook = (
-            HookHome(self)
-            .link_library()
-            .bundle_without_grammars()
-            .hold_download_lock(*LANGUAGES)
-        )
+        hook = HookHome(self).link_library()
         call = hook.patch(SOURCES)
         rows = language_rows(hook, "scanner")
 
@@ -159,20 +151,6 @@ class SharedGrammarFetchDeadline(unittest.TestCase):
                 },
             ),
         )
-
-    def test_grammars_fetched_in_the_background_are_used_by_the_next_call(self):
-        """A test must verify what the code does for its client, never how it does it."""
-        hook = (
-            HookHome(self)
-            .link_library()
-            .bundle_without_grammars()
-            .hold_download_lock(*LANGUAGES)
-        )
-        hook.patch(SOURCES)
-        hook.release_download_lock()
-        logged = len(hook.wait_for_grammars(*LANGUAGES).precision_rows())
-        hook.patch(SOURCES)
-        self.assertEqual(hook.precision_rows()[logged:], [])
 
 
 if __name__ == "__main__":

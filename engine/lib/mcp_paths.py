@@ -7,8 +7,10 @@ from typing import NamedTuple
 from urllib.parse import unquote
 
 try:
+    from .catalog_actions import notice_text
     from .payloads import exact_string_dict
 except ImportError:
+    from catalog_actions import notice_text
     from payloads import exact_string_dict
 
 _LIST_FIELDS = frozenset({
@@ -17,6 +19,7 @@ _LIST_FIELDS = frozenset({
 })
 _LIMIT_FIELDS = frozenset({"max_argument_nodes", "max_argument_depth"})
 _PATTERN_FIELDS = frozenset({"key_acronym_pattern", "key_camel_pattern", "word_pattern"})
+_URI_SHOWN_CHARS = 200
 
 
 def _load_contract() -> dict | None:
@@ -46,8 +49,12 @@ _CONTRACT = _load_contract()
 
 def _contract() -> dict:
     if _CONTRACT is None:
-        raise ValueError("MCP argument contract is missing or invalid")
+        raise ValueError(notice_text("mcp_contract_invalid"))
     return _CONTRACT
+
+
+def _over_limit(max_nodes: int, max_depth: int) -> ValueError:
+    return ValueError(notice_text("mcp_inspection_limit", nodes=max_nodes, depth=max_depth))
 
 
 def _argument_fields(tool_input: object) -> list[tuple[str, object]]:
@@ -61,16 +68,16 @@ def _argument_fields(tool_input: object) -> list[tuple[str, object]]:
         value, depth = pending.pop()
         visited += 1
         if visited > max_nodes or depth > max_depth:
-            raise ValueError("MCP arguments exceed the inspection limit")
+            raise _over_limit(max_nodes, max_depth)
         if type(value) is dict:
             if len(fields) + len(value) > max_nodes:
-                raise ValueError("MCP arguments exceed the inspection limit")
+                raise _over_limit(max_nodes, max_depth)
             for key, item in exact_string_dict(value).items():
                 fields.append((key, item))
                 pending.append((item, depth + 1))
         elif type(value) is list:
             if len(value) > max_nodes:
-                raise ValueError("MCP arguments exceed the inspection limit")
+                raise _over_limit(max_nodes, max_depth)
             pending.extend((item, depth + 1) for item in value)
     return fields
 
@@ -87,11 +94,12 @@ def _local_path(value: str) -> str:
     if not value.lower().startswith("file:"):
         return value
     match = re.match(r"^file:(?://([^/]*))?(/[^?#]*)", value, re.IGNORECASE)
+    shown = repr(value[:_URI_SHOWN_CHARS])
     if match is None or (match[1] and match[1].lower() != "localhost"):
-        raise ValueError("MCP file URI must name an absolute local path")
+        raise ValueError(notice_text("mcp_uri_not_local", uri=shown))
     path = match[2]
     if re.search(r"%(?![0-9a-fA-F]{2})", path):
-        raise ValueError("MCP file URI has invalid percent encoding")
+        raise ValueError(notice_text("mcp_uri_percent", uri=shown))
     return unquote(path, errors="strict")
 
 

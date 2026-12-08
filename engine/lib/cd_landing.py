@@ -9,19 +9,21 @@ from typing import NamedTuple
 
 try:
     from .shell_expansion import Expansions
-    from .shell_parse import line_segments
+    from .shell_parse import command_expansions, line_segments
     from .shell_syntax import RESERVED_PREFIXES, _basename, _bare, _command_word_index, _tokens, _without_redirects
     from .shell_text import REDIRECT_PARTS_RE, shell_tokens
     from .temp_scope import (DIRECTORY_VERBS, EXPANDING_RE, MAX_DIRECTORY_CANDIDATES, _changes_directory,
-                             _searchable, mkdir_parents, unmade_parent)
+                             _searchable, is_tmpdir_kept, mkdir_parents, temp_landing,
+                             unmade_parent)
     from .tests_policy import is_test_path, project_root
 except ImportError:
     from shell_expansion import Expansions
-    from shell_parse import line_segments
+    from shell_parse import command_expansions, line_segments
     from shell_syntax import RESERVED_PREFIXES, _basename, _bare, _command_word_index, _tokens, _without_redirects
     from shell_text import REDIRECT_PARTS_RE, shell_tokens
     from temp_scope import (DIRECTORY_VERBS, EXPANDING_RE, MAX_DIRECTORY_CANDIDATES, _changes_directory,
-                            _searchable, mkdir_parents, unmade_parent)
+                            _searchable, is_tmpdir_kept, mkdir_parents, temp_landing,
+                            unmade_parent)
     from tests_policy import is_test_path, project_root
 
 CD_MODES = {"-L": False, "-P": True}
@@ -69,6 +71,8 @@ class State(NamedTuple):
     errexit: bool = False
     deferred: bool = False
     halted: bool = False
+    trusts_tmpdir: bool = False
+    previous: Path | None = None
 
 
 class Stage(NamedTuple):
@@ -79,11 +83,73 @@ class Stage(NamedTuple):
     body: tuple[Stage, ...] | None = None
 
 
+class LandingStart(NamedTuple):
+    directory: Path
+    cdpath: str | None
+
+
+class _RawStage(NamedTuple):
+    text: str
+    words: list[str]
+    separator: str
+
+
+class _StageOrigin(NamedTuple):
+    before: State
+    initial: State
+
+
+class _PipelineStep(NamedTuple):
+    stages: list[Stage]
+    required: bool | None
+
+
+class _PipelineRun(NamedTuple):
+    initial: State
+    cwd: Path
+    isolated: bool
+
+
+class _CommandWords(NamedTuple):
+    words: list[str]
+    verb_index: int
+    verb: str
+
+
+class _DirectoryCall(NamedTuple):
+    verb: str
+    operands: list[str]
+    prefix: list[str]
+    cwd: Path
+
+
+class _MoveTarget(NamedTuple):
+    change: Cd
+    cwd: Path
+    stack: tuple[Path, ...]
+    search: str
+    redirects: bool
+
+
+class _StageScan(NamedTuple):
+    frames: list[list[Stage]]
+    group: tuple[Stage, ...] | None = None
+    start: int = 0
+    stage_count: int = 0
+    loop_start: int | None = None
+
+
+class _Placement(NamedTuple):
+    base: Path
+    cwd: Path
+    created: frozenset[Path]
+
+
 def landed_commands(
-    command: str, cwd: Path, *, start: Path | None = None, cdpath: str | None = "",
+    command: str, cwd: Path, start: LandingStart | None = None,
 ) -> list[LandedCommand] | None:
-    directory = (start or cwd).absolute()
-    inherited = os.environ.get("CDPATH", "") if start is None else cdpath
+    directory = (cwd if start is None else start.directory).absolute()
+    inherited = os.environ.get("CDPATH", "") if start is None else start.cdpath
     if not any(_tracks_landing(segment) for segment in line_segments(command)):
         scopes = (ShellScope(command, directory, inherited),)
         if start is None:
@@ -93,7 +159,9 @@ def landed_commands(
     stages = _stages(command)
     if stages is None:
         return None
-    states = _walk(stages, State(directory, inherited, inherited, True), cwd)
+    initial = State(directory, inherited, inherited, succeeded=True,
+                    trusts_tmpdir=is_tmpdir_kept(command_expansions(command, cwd)))
+    states = _walk(stages, initial, cwd)
     if states is None:
         return None
     commands: dict[LandedCommand, None] = {}
@@ -106,47 +174,60 @@ def landed_commands(
 
 
 def _stages(command: str) -> list[Stage] | None:
-    frames: list[list[Stage]] = [[]]
-    group: tuple[Stage, ...] | None = None
-    start = count = 0
-    loop_start = None
-    for left, right, separator in _separators(command):
-        text = command[start:left] + (command[left:right] if right > left + len(separator) else "")
-        words = _tokens(text)
-        opens_loop = words[:1] == ["for"]
-        if opens_loop:
-            if loop_start is not None:
-                return None
-            loop_start = start
-        start = right
-        loop_ended = loop_start is not None and words == ["done"]
-        if loop_start is not None:
-            if loop_ended:
-                text = command[loop_start:left]
-                loop_start = None
-            elif separator in {"(", ")", ""} or not opens_loop and _tracks_landing(words):
-                return None
-            else:
-                continue
-        if separator in UNFOLLOWED_SEPARATORS or separator == "(" and (words or group is not None):
+    scan = _StageScan([[]])
+    for piece in _separators(command):
+        next_scan = _next_scan(scan, command, piece)
+        if next_scan is None:
             return None
-        if separator == "(":
-            frames.append([])
-            continue
-        stage_end = "" if separator == ")" else separator
-        stage = Stage(text, [], stage_end) if loop_ended else _stage(text, words, stage_end, group)
-        group = None
-        if stage is False:
-            return None
-        if stage is not None:
-            frames[-1].append(stage)
-            count += 1
-        if count > CHAIN_LIMIT:
-            return None
-        if separator == ")":
-            if len(frames) == 1 or not frames[-1]:
-                return None
-            group = tuple(frames.pop())
+        scan = next_scan
+    return _finished_stages(scan.frames, scan.loop_start)
+
+
+def _next_scan(scan: _StageScan, command: str, piece: tuple[int, int, str]) -> _StageScan | None:
+    left, right, separator = piece
+    text = command[scan.start:left] + (command[left:right] if right > left + len(separator) else "")
+    words = _tokens(text)
+    opens_loop = words[:1] == ["for"]
+    if opens_loop and scan.loop_start is not None:
+        return None
+    loop_start = scan.start if opens_loop else scan.loop_start
+    scan = scan._replace(start=right, loop_start=loop_start)
+    loop_ended = loop_start is not None and words == ["done"]
+    if loop_start is not None and not loop_ended:
+        return None if _is_loop_break(separator, words, opens_loop=opens_loop) else scan
+    if loop_ended and loop_start is not None:
+        text, scan = command[loop_start:left], scan._replace(loop_start=None)
+    return _framed_scan(scan, _RawStage(text, words, separator), loop_ended=loop_ended)
+
+
+def _framed_scan(scan: _StageScan, raw: _RawStage, *, loop_ended: bool) -> _StageScan | None:
+    separator = raw.separator
+    opens_bad_group = separator == "(" and (raw.words or scan.group is not None)
+    if separator in UNFOLLOWED_SEPARATORS or opens_bad_group:
+        return None
+    if separator == "(":
+        scan.frames.append([])
+        return scan
+    stage_end = "" if separator == ")" else separator
+    ended = raw._replace(separator=stage_end)
+    stage = Stage(raw.text, [], stage_end) if loop_ended else _stage(ended, scan.group)
+    scan = scan._replace(group=None)
+    if stage is False:
+        return None
+    if stage is not None:
+        scan.frames[-1].append(stage)
+        scan = scan._replace(stage_count=scan.stage_count + 1)
+    closes_bad_group = separator == ")" and (len(scan.frames) == 1 or not scan.frames[-1])
+    if scan.stage_count > CHAIN_LIMIT or closes_bad_group:
+        return None
+    return scan._replace(group=tuple(scan.frames.pop())) if separator == ")" else scan
+
+
+def _is_loop_break(separator: str, words: list[str], *, opens_loop: bool) -> bool:
+    return separator in {"(", ")", ""} or (not opens_loop and _tracks_landing(words))
+
+
+def _finished_stages(frames: list[list[Stage]], loop_start: int | None) -> list[Stage] | None:
     if len(frames) != 1 or loop_start is not None:
         return None
     stages = frames[0]
@@ -155,12 +236,13 @@ def _stages(command: str) -> list[Stage] | None:
     return stages
 
 
-def _stage(text: str, words: list[str], separator: str, group: tuple[Stage, ...] | None) -> Stage | None | bool:
+def _stage(raw: _RawStage, group: tuple[Stage, ...] | None) -> Stage | bool | None:
     if group is not None:
-        return False if _without_redirects(words) else Stage(text, [], separator, body=group)
-    if not words:
+        grouped = Stage(raw.text, [], raw.separator, body=group)
+        return False if _without_redirects(raw.words) else grouped
+    if not raw.words:
         return None
-    return False if words[0] in COMPOUND_HEADS else Stage(text, words, separator)
+    return False if raw.words[0] in COMPOUND_HEADS else Stage(raw.text, raw.words, raw.separator)
 
 
 def _tracks_landing(words: list[str]) -> bool:
@@ -190,72 +272,96 @@ def _separators(command: str) -> Iterator[tuple[int, int, str]]:
 
 
 def _walk(stages: list[Stage], initial: State, cwd: Path) -> set[State] | None:
-    states = {initial}
+    states: set[State] | None = {initial}
     start = 0
     for end, stage in enumerate(stages):
         if stage.separator not in LIST_ENDS:
             continue
-        chain = stages[start:end + 1]
-        updated: set[State] = set()
-        for state in states:
-            result = {state} if state.halted else _and_or(chain, state, cwd)
-            if result is None:
-                return None
-            if stage.separator == "&" and not state.halted:
-                result = {state._replace(scopes=item.scopes, succeeded=True) for item in result}
-            updated.update(result)
-            if len(updated) > MAX_DIRECTORY_CANDIDATES:
-                return None
-        states = updated
+        states = _list_step(stages[start:end + 1], states or set(), cwd)
+        if states is None:
+            return None
         start = end + 1
     return states if start == len(stages) else None
 
 
+def _list_step(chain: list[Stage], states: set[State], cwd: Path) -> set[State] | None:
+    updated: set[State] = set()
+    for state in states:
+        result = _list_outcomes(chain, state, cwd)
+        if result is None:
+            return None
+        updated.update(result)
+        if len(updated) > MAX_DIRECTORY_CANDIDATES:
+            return None
+    return updated
+
+
+def _list_outcomes(chain: list[Stage], state: State, cwd: Path) -> set[State] | None:
+    if state.halted:
+        return {state}
+    result = _and_or(chain, state, cwd)
+    if result is None or chain[-1].separator != "&":
+        return result
+    return {state._replace(scopes=item.scopes, succeeded=True) for item in result}
+
+
 def _and_or(chain: list[Stage], initial: State, cwd: Path) -> set[State] | None:
-    states = {initial}
+    states: set[State] | None = {initial}
     start = 0
     required = None
     for end, stage in enumerate(chain):
         if stage.separator in PIPE_ENDS:
             continue
-        reached: set[State] = set()
-        for state in states:
-            if required is not None and state.succeeded != required:
-                reached.add(state)
-                continue
-            result = _pipeline(chain[start:end + 1], state, cwd)
-            if result is None:
-                return None
-            reached.update(result)
-        if len(reached) > MAX_DIRECTORY_CANDIDATES:
+        states = _pipeline_step(_PipelineStep(chain[start:end + 1], required), states or set(), cwd)
+        if states is None or len(states) > MAX_DIRECTORY_CANDIDATES:
             return None
-        states = reached
         start = end + 1
         required = AND_OR.get(stage.separator)
     return states
 
 
+def _pipeline_step(step: _PipelineStep, states: set[State], cwd: Path) -> set[State] | None:
+    reached: set[State] = set()
+    for state in states:
+        if step.required is not None and state.succeeded != step.required:
+            reached.add(state)
+            continue
+        result = _pipeline(step.stages, state, cwd)
+        if result is None:
+            return None
+        reached.update(result)
+    return reached
+
+
 def _pipeline(stages: list[Stage], initial: State, cwd: Path) -> set[State] | None:
-    states = {initial}
+    states: set[State] | None = {initial}
     inverted = stages[0].words[:1] == ["!"]
+    run = _PipelineRun(initial, cwd, len(stages) > 1)
     for stage in stages:
-        reached: set[State] = set()
-        for state in states:
-            result = _execute(stage, state, cwd)
-            if result is None:
-                return None
-            if len(stages) > 1:
-                result = {_isolated_stage(stage, state, item, initial) for item in result}
-            reached.update(result)
-        states = reached
-    return {state._replace(succeeded=state.succeeded != inverted) for state in states}
+        states = _stage_step(stage, states or set(), run)
+        if states is None:
+            return None
+    return {state._replace(succeeded=state.succeeded != inverted) for state in states or set()}
 
 
-def _isolated_stage(stage: Stage, before: State, after: State, initial: State) -> State:
-    if before.scopes == after.scopes:
-        after = _record(after._replace(directory=initial.directory), ":")
+def _stage_step(stage: Stage, states: set[State], run: _PipelineRun) -> set[State] | None:
+    reached: set[State] = set()
+    for state in states:
+        result = _execute(stage, state, run.cwd)
+        if result is None:
+            return None
+        if run.isolated:
+            origin = _StageOrigin(state, run.initial)
+            result = {_isolated_stage(stage, item, origin) for item in result}
+        reached.update(result)
+    return reached
+
+
+def _isolated_stage(stage: Stage, after: State, origin: _StageOrigin) -> State:
+    if origin.before.scopes == after.scopes:
+        after = _record(after._replace(directory=origin.initial.directory), ":")
     last = after.scopes[-1]._replace(separator=stage.separator if stage.separator in PIPE_ENDS else "")
-    return initial._replace(succeeded=after.succeeded, scopes=(*after.scopes[:-1], last))
+    return origin.initial._replace(succeeded=after.succeeded, scopes=(*after.scopes[:-1], last))
 
 
 def _execute(stage: Stage, state: State, cwd: Path) -> set[State] | None:
@@ -264,16 +370,18 @@ def _execute(stage: Stage, state: State, cwd: Path) -> set[State] | None:
     words = _without_redirects(stage.words)
     index, verb = _directory_verb(words)
     prefix = [word for word in words[:index] if word not in {"!", "builtin"}]
+    call = _DirectoryCall(verb, words[index + 1:], prefix, cwd)
     if verb in {"cd", "pushd"}:
-        return _move(stage, state, words[index + 1:], prefix, cwd, verb)
+        return _move(stage, state, call)
     if verb == "popd":
-        return _pop(stage, state, words[index + 1:], prefix)
+        return _pop(stage, state, call)
     if _changes_directory(stage.words):
         return None
-    return _execute_regular(stage, state, words, index, verb)
+    return _execute_regular(stage, state, _CommandWords(words, index, verb))
 
 
-def _execute_regular(stage: Stage, state: State, words: list[str], index: int, verb: str) -> set[State]:
+def _execute_regular(stage: Stage, state: State, command: _CommandWords) -> set[State]:
+    words, index, verb = command
     state = _record(_cdpath_state(state, words, verb), stage.text)
     mode = ERREXIT_MODES.get(tuple(words)) if index == 0 and words == stage.words else None
     if mode is not None:
@@ -302,63 +410,91 @@ def _subshell(stage: Stage, state: State, cwd: Path) -> set[State] | None:
     if reached is None:
         return None
     redirects = _cd_redirects(stage.text)
-    outer = {
-        "directory": state.directory, "cdpath": state.cdpath, "exported_cdpath": state.exported_cdpath,
-        "stack": state.stack, "errexit": state.errexit, "deferred": state.deferred, "halted": state.halted,
-    }
-    left = {inner._replace(**outer) for inner in reached}
+    left = {_left_subshell(inner, state) for inner in reached}
     return {_record(item, f": {redirects}") for item in left} if redirects else left
 
 
-def _pop(stage: Stage, state: State, operands: list[str], prefix: list[str]) -> set[State] | None:
-    if operands or not state.stack or any("=" not in word and word != "command" for word in prefix):
+def _left_subshell(inner: State, outer: State) -> State:
+    return inner._replace(
+        directory=outer.directory, cdpath=outer.cdpath, exported_cdpath=outer.exported_cdpath,
+        stack=outer.stack, errexit=outer.errexit, deferred=outer.deferred, halted=outer.halted,
+        previous=outer.previous,
+    )
+
+
+def _pop(stage: Stage, state: State, call: _DirectoryCall) -> set[State] | None:
+    prefixed = any("=" not in word and word != "command" for word in call.prefix)
+    if call.operands or not state.stack or prefixed:
         return None
     redirects = _cd_redirects(stage.text)
     if redirects:
         state = _record(state, f": {redirects}")
-    popped = state._replace(directory=state.stack[0], stack=state.stack[1:], succeeded=True, deferred=False)
+    popped = state._replace(
+        directory=state.stack[0], stack=state.stack[1:], succeeded=True, deferred=False,
+        previous=state.directory,
+    )
     return {popped, state._replace(succeeded=False)} if redirects else {popped}
 
 
-def _move(stage: Stage, state: State, operands: list[str], prefix: list[str], cwd: Path, verb: str) -> set[State] | None:
-    if any("=" not in word and word != "command" for word in prefix):
+def _move(stage: Stage, state: State, call: _DirectoryCall) -> set[State] | None:
+    if any("=" not in word and word != "command" for word in call.prefix):
         return None
-    cd = _cd(operands, verb)
-    if cd is None:
+    change = _cd(call.operands, call.verb) or _temp_cd(call.operands, call.verb, state)
+    change = change or _previous_cd(call.operands, call.verb, state)
+    if change is None:
         return None
-    stack = (state.directory, *state.stack) if verb == "pushd" else state.stack
-    assignments = [word.partition("=")[2] for word in prefix if word.startswith("CDPATH=")]
+    stack = (state.directory, *state.stack) if call.verb == "pushd" else state.stack
+    assignments = [word.partition("=")[2] for word in call.prefix if word.startswith("CDPATH=")]
     search = Expansions({}).assigned(assignments[-1]) if assignments else state.cdpath
-    if search is None and _uses_cdpath(cd.operand):
+    if search is None and _uses_cdpath(change.operand):
         return None
     redirects = _cd_redirects(stage.text)
     if redirects:
         state = _record(state, f": {redirects}")
-    return _move_outcomes(stage, state, cd, cwd, stack, search or "", bool(redirects))
+    target = _MoveTarget(change, call.cwd, stack, search or "", bool(redirects))
+    return _move_outcomes(stage, state, target)
 
 
-def _move_outcomes(
-    stage: Stage, state: State, cd: Cd, cwd: Path, stack: tuple[Path, ...], search: str, redirects: bool,
-) -> set[State]:
-    candidates = _candidates(cd.operand, state.directory, search)
-    bases = {base for candidate in candidates if (base := _base(candidate, cd.physical, state.created)) is not None}
-    outcomes = {state._replace(directory=base, succeeded=True, stack=stack, deferred=False) for base in bases}
-    if not bases or redirects:
+def _move_outcomes(stage: Stage, state: State, target: _MoveTarget) -> set[State]:
+    candidates = _candidates(target.change.operand, state.directory, target.search)
+    physical = target.change.physical
+    based = (_base(candidate, physical, state.created) for candidate in candidates)
+    bases = {base for base in based if base is not None}
+    moved = state._replace(
+        succeeded=True, stack=target.stack, deferred=False, previous=state.directory,
+    )
+    outcomes = {moved._replace(directory=base) for base in bases}
+    if not bases or target.redirects:
         halt = state.errexit and stage.separator in LIST_ENDS - {"&"} and stage.words[:1] != ["!"]
         outcomes.add(state._replace(succeeded=False, deferred=True, halted=halt))
     if not bases and stage.missing_test_guard:
-        missing = _missing_test_bases(candidates, cwd)
-        outcomes.update(state._replace(directory=base, succeeded=True, stack=stack, deferred=False) for base in missing)
+        missing = _missing_test_bases(candidates, target.cwd)
+        outcomes.update(moved._replace(directory=base) for base in missing)
     return outcomes
 
 
-def _cd(words: list[str], verb: str = "cd") -> Cd | None:
+def _temp_cd(words: list[str], verb: str, state: State) -> Cd | None:
+    is_single_cd = verb == "cd" and len(words) == 1 and state.trusts_tmpdir
+    landing = temp_landing(words[0], state.directory) if is_single_cd else None
+    return None if landing is None else Cd(str(landing), physical=False)
+
+
+def _previous_cd(words: list[str], verb: str, state: State) -> Cd | None:
+    operands, physical = _cd_operands(words, verb)
+    returns = verb == "cd" and len(operands) == 1 and _unquoted(operands[0]) == "-"
+    return Cd(str(state.previous), physical) if returns and state.previous is not None else None
+
+
+def _cd_operands(words: list[str], verb: str) -> tuple[list[str], bool]:
     physical = False
     while verb == "cd" and words and words[0] in CD_MODES:
         physical = CD_MODES[words[0]]
         words = words[1:]
-    if words[:1] == ["--"]:
-        words = words[1:]
+    return (words[1:] if words[:1] == ["--"] else words), physical
+
+
+def _cd(words: list[str], verb: str = "cd") -> Cd | None:
+    words, physical = _cd_operands(words, verb)
     if not words:
         return Cd("~", physical) if verb == "cd" else None
     operand = _unquoted(words[0])
@@ -445,17 +581,20 @@ def _render(scopes: tuple[ShellScope, ...], cwd: Path) -> str | None:
         if scope.directory is None:
             continue
         directory = _placed(scope.directory, cwd)
-        if directory != previous:
-            quoted = _quoted(directory)
-            if quoted is None:
-                return None
-            pieces.append(f"cd {quoted} && ")
-            previous = directory
-        text = _placed_redirects(scope.text, directory, cwd, scope.created)
+        prefix = "" if directory == previous else _cd_prefix(directory)
+        if prefix is None:
+            return None
+        previous = directory
+        text = _placed_redirects(scope.text, _Placement(directory, cwd, scope.created))
         if text is None:
             return None
-        pieces.extend([text, f" {scope.separator} " if scope.separator else "\n"])
+        pieces.extend([prefix, text, f" {scope.separator} " if scope.separator else "\n"])
     return "".join(pieces)
+
+
+def _cd_prefix(directory: Path) -> str | None:
+    quoted = _quoted(directory)
+    return None if quoted is None else f"cd {quoted} && "
 
 
 def _placed(path: Path, cwd: Path) -> Path:
@@ -467,24 +606,31 @@ def _placed(path: Path, cwd: Path) -> Path:
     return real
 
 
-def _placed_redirects(rest: str, base: Path, cwd: Path, created: frozenset[Path]) -> str | None:
+def _placed_redirects(rest: str, placement: _Placement) -> str | None:
     pieces: list[str] = []
     cursor = 0
     for token in shell_tokens(rest):
         match = token.match
         parts = REDIRECT_PARTS_RE.match(match.group()) if match is not None and match.lastgroup == "redirect" else None
         word = _literal_word(parts[3]) if parts is not None and parts[2] in WRITE_OPERATORS else None
-        if word is None or word.startswith(("/", "~")):
+        if word is None or parts is None or match is None or word.startswith(("/", "~")):
             continue
-        destination = _placed(base / word, cwd)
-        pieces.append(rest[cursor:match.start()])
-        if not unmade_parent(destination, created):
-            quoted = _quoted(destination)
-            if quoted is None:
-                return None
-            pieces.extend([parts[1], parts[2], quoted])
+        destination = _placed(placement.base / word, placement.cwd)
+        replacement = _redirect_replacement(parts, destination, placement.created)
+        if replacement is None:
+            return None
+        pieces.extend([rest[cursor:match.start()], *replacement])
         cursor = match.end()
     return "".join([*pieces, rest[cursor:]])
+
+
+def _redirect_replacement(
+    parts: re.Match[str], destination: Path, created: frozenset[Path],
+) -> list[str] | None:
+    if unmade_parent(destination, created):
+        return []
+    quoted = _quoted(destination)
+    return None if quoted is None else [parts[1], parts[2], quoted]
 
 
 def _literal_word(word: str) -> str | None:

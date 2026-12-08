@@ -16,6 +16,7 @@ except ImportError:
     from protected_files import AGENT_FILE_SUFFIXES, CLIENT_HOME_DIRS, WIRING_FILES, _protected_identities, _identity_stamp, _existing_metadata
 
 try:
+    from .catalog_actions import action_text
     from .config import (
         CONFIG_NAME, CONTRACT_STRINGS_KEY, DEFAULTS, MAX_PROJECT_CONFIG_BYTES, OWNER_KEYS,
         ProjectConfig, _parse_project_config, flatten_settings, load_project_config,
@@ -26,6 +27,7 @@ try:
     from .regular_file import read_regular_text
     from .temp_scope import cwd_forms, outside_project_temp, scratch_session
 except ImportError:
+    from catalog_actions import action_text
     from config import (
         CONFIG_NAME, CONTRACT_STRINGS_KEY, DEFAULTS, MAX_PROJECT_CONFIG_BYTES, OWNER_KEYS,
         ProjectConfig, _parse_project_config, flatten_settings, load_project_config,
@@ -54,25 +56,12 @@ TEST_WRITER_NAME_RE = re.compile(
     re.IGNORECASE | re.MULTILINE,
 )
 
-INSTALL_ACTION = (
-    "Change the repo source and reinstall instead of editing the live install. If this edit "
-    "is intentional, ask the human to export "
-    + AUTH_ENV
-    + " in the hook environment, which releases every self-protection rule, not just this one."
-)
-WIRING_ACTION = (
-    "Keep the agent-discipline-watcher hook entries in place. Edit this file around them, "
-    "or reinstall to change how the watcher is wired."
-)
-POLICY_ACTION = "The user sets this policy. Use /adw-light:config in Claude Code or $adw-config in Codex."
-STATE_ACTION = "Leave watcher state under host control and repair the reported finding."
-DEFINITION_ACTION = (
-    "The test gate trusts this agent file, so the user owns it. Ask the human to edit it in a terminal."
-)
-SWITCH_ACTION = (
-    "Keep the watcher plugin enabled, its hooks on, and the escape variable out of these "
-    "settings. Ask the human to make this change in a terminal."
-)
+INSTALL_ACTION = action_text("watcher_install_surface", "write")
+WIRING_ACTION = action_text("watcher_wiring_removal")
+POLICY_ACTION = action_text("config_seal")
+STATE_ACTION = action_text("state_mutation")
+DEFINITION_ACTION = action_text("test_writer_definition")
+SWITCH_ACTION = action_text("watcher_wiring_removal", "switch")
 @dataclass(frozen=True, slots=True)
 class ProtectedWrite:
     path: str

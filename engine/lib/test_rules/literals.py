@@ -7,12 +7,14 @@ from typing import NamedTuple
 
 try:
     from ..brace_functions import block_ends
+    from ..catalog_actions import action_text
     from ..test_units import javascript_assertions, javascript_scope
     from . import Hit, Rule, RuleSet, Unit, module_tree
     from ._rust_literals import rust_hits
     from ._shape_rules import ShapeView
 except ImportError:
     from brace_functions import block_ends
+    from catalog_actions import action_text
     from test_units import javascript_assertions, javascript_scope
     from test_rules import Hit, Rule, RuleSet, Unit, module_tree
     from test_rules._rust_literals import rust_hits
@@ -337,11 +339,11 @@ def check(unit: Unit, text: str) -> list[Hit]:
 RULE_SET = RuleSet(
     rules=(
         Rule(LOOP, "Test asserts inside a loop, so the first failing case hides the rest",
-             "Parameterize the cases or wrap each one in subTest.", MEASURED_ENFORCE, spans_test=True),
+             action_text(LOOP), MEASURED_ENFORCE, spans_test=True),
         Rule(NAME, "Test pins a hard-coded name or value in a static table",
-             "Assert the behavior the name drives instead of its presence."),
+             action_text(NAME)),
         Rule(SOURCE, "Test asserts a literal in the text of a source or config file",
-             "Test the behavior the text produces instead of the text."),
+             action_text(SOURCE)),
     ),
     check=check,
 )

@@ -7,6 +7,7 @@ from lib import (
     blocker_state, git_facts, host, payloads, scan_input, session_state, stop_scan, turn_retry,
 )
 from lib.binary_content import CONTENT_SAMPLE_BYTES
+from lib.catalog_actions import notice_text
 from lib.config import payload_hook_config, resolve_outcome
 from lib.end_turn import record_subagent_note, subagent_note, turn_outcome, unreadable_state_notice
 from lib.hookio import (
@@ -24,12 +25,7 @@ from lib.reporting import append_row, now_iso, run_with_ledger
 
 STOP_EVENT = "Stop"
 HEADER_NOTE_RULE = "generated_header_note"
-HEADER_NOTE_LEAD = (
-    "agent-discipline-watcher: a generated-header phrase is the only sign that "
-    "these files are generated, so their length findings stay a note and do not block this Stop. "
-    "Mark a file that a tool writes as linguist-generated in .gitattributes "
-    "to make that a git fact."
-)
+HEADER_NOTE_LEAD = notice_text("stop_header_note")
 
 
 class _StopTurn(NamedTuple):
@@ -170,7 +166,7 @@ def run(
 ) -> dict:
     try:
         if payload is PARSE_FAILURE or not payloads.session_id(payload):
-            return stop_block(STATE_FAILURE + "invalid Stop payload")
+            return stop_block(STATE_FAILURE + notice_text("invalid_payload", event="Stop"))
         return _run(payload, config, stop_scan.deadline() if until is None else until)
     except Exception as exc:
         return stop_block(STATE_FAILURE + str(exc))

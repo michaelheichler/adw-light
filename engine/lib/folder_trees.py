@@ -16,7 +16,7 @@ try:
     from .protected import CONFIG_SEAL_BASENAME, WIRING_FILES
     from .shell_expansion import Expansions, Tree
     from .shell_syntax import _bare, _basename, _command_word_index, _without_redirects
-    from .temp_scope import Directories, EXPANDING_RE, joined_paths, segment_directories
+    from .temp_scope import Directories, joined_paths, segment_directories
     from . import git_port
     from .tests_policy import outside_project, project_root, temp_scratch_repo
 except ImportError:
@@ -24,7 +24,7 @@ except ImportError:
     from protected import CONFIG_SEAL_BASENAME, WIRING_FILES
     from shell_expansion import Expansions, Tree
     from shell_syntax import _bare, _basename, _command_word_index, _without_redirects
-    from temp_scope import Directories, EXPANDING_RE, joined_paths, segment_directories
+    from temp_scope import Directories, joined_paths, segment_directories
     import git_port
     from tests_policy import outside_project, project_root, temp_scratch_repo
 
@@ -105,15 +105,15 @@ def _tree(segment: list[str], folders: Directories, scope: _Scope) -> Tree:
     operands = recursive_operands(segment)
     removing = _basename(segment[_command_word_index(segment)]) == "rm"
     parts = [_operand(operand, folders, scope) for operand in operands
-             if not (removing and _scratch_removal(operand[0], scope.cwd))]
+             if not (removing and _scratch_removal(operand[0], scope))]
     return Tree(
         tuple(segment), tuple(path for part in parts for path in part.named),
         tuple(path for part in parts for path in part.files), tuple(word for part in parts for word in part.unknown),
     )
 
 
-def _scratch_removal(raw: str, cwd: str) -> bool:
-    literal = None if EXPANDING_RE.search(raw) else Expansions({}, environment=False, well_known=False).path(raw)
+def _scratch_removal(raw: str, scope: _Scope) -> bool:
+    literal = scope.expansions.path(raw)
     if not literal:
         return False
     target = Path(literal)
@@ -124,8 +124,13 @@ def _scratch_removal(raw: str, cwd: str) -> bool:
     if not any(root in real.parents for root in roots):
         return False
     home = config_paths.home_root()
-    guarded = (Path(project_root(cwd)), config_paths.state_root(), *config_paths.protected_roots(home))
-    return all(not _overlaps(real, root.resolve()) for root in guarded) and scratch_tree_directory(real, Path(cwd))
+    guarded = (
+        Path(project_root(scope.cwd)),
+        config_paths.state_root(),
+        *config_paths.protected_roots(home),
+    )
+    outside_guarded = all(not _overlaps(real, root.resolve()) for root in guarded)
+    return outside_guarded and scratch_tree_directory(real, Path(scope.cwd))
 
 
 def scratch_tree_directory(target: Path, cwd: Path) -> bool:
@@ -139,8 +144,8 @@ def scratch_tree_directory(target: Path, cwd: Path) -> bool:
 
 
 def _overlaps(left: Path, right: Path) -> bool:
-    a, b = (Path(str(path).casefold()) for path in (left, right))
-    return a.is_relative_to(b) or b.is_relative_to(a)
+    left_key, right_key = (Path(str(path).casefold()) for path in (left, right))
+    return left_key.is_relative_to(right_key) or right_key.is_relative_to(left_key)
 
 
 def _operand(operand: tuple[str, bool], folders: Directories, scope: _Scope) -> Tree:

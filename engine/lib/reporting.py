@@ -7,7 +7,7 @@ import re
 import sys
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -16,11 +16,12 @@ from pathlib import Path
 
 try:
     from . import catalog_de, families, heartbeat_marks, session_state
+    from .catalog_actions import notice_text
     from .config import MAX_LISTED_ROWS, REPORT_ONLY_RULES
     from .findings import Finding, Outcome
     from .finding_output import (
         Explainer, Lead, clip as _clip, deduplicated as _deduplicated, lead_text,
-        all_german, block_tail, listed_lines, localized, session_explainer,
+        all_german, block_tail, german_row_action, listed_lines, localized, session_explainer,
         safe_component as _safe_component, safe_text as _safe_text,
     )
 except ImportError:
@@ -28,11 +29,12 @@ except ImportError:
     import families
     import heartbeat_marks
     import session_state
+    from catalog_actions import notice_text
     from config import MAX_LISTED_ROWS, REPORT_ONLY_RULES
     from findings import Finding, Outcome
     from finding_output import (
         Explainer, Lead, clip as _clip, deduplicated as _deduplicated, lead_text,
-        all_german, block_tail, listed_lines, localized, session_explainer,
+        all_german, block_tail, german_row_action, listed_lines, localized, session_explainer,
         safe_component as _safe_component, safe_text as _safe_text,
     )
 
@@ -148,15 +150,17 @@ def _client_words(target):
         word = token.group()
         if word in _CLIENT_BREAKS:
             client, pending = None, None
-        elif word != "\\\n":
-            mask_from, pending, client = _client_step(client, pending, word)
-            yield token, mask_from
+            continue
+        if word == "\\\n":
+            continue
+        mask_from, pending, client = _client_step(client, pending, word)
+        yield token, mask_from
 
 
 def _mask_quoted_parts(word):
     counts = []
 
-    def masked(part):
+    def masked(part: re.Match[str]) -> str:
         inner = part.group(1) if part.group(1) is not None else part.group(2)
         if inner is None:
             return part.group()
@@ -188,7 +192,7 @@ def _kept_prefix(match):
 def _mask_clients(target):
     counts = []
 
-    def masked_segment(segment):
+    def masked_segment(segment: re.Match[str]) -> str:
         masked, count = _CLIENT_TARGETS[segment.lastgroup].subn(r"\g<1>***", segment.group())
         counts.append(count)
         return masked
@@ -196,7 +200,7 @@ def _mask_clients(target):
     return _CLIENT_SEGMENT.sub(masked_segment, target), sum(counts)
 
 
-def mask_target(target):
+def mask_target(target: str) -> tuple[str, int]:
     target, arguments = _mask_client_arguments(target)
     target, userinfo = _URL_USERINFO.subn(r"\g<1>***@", target)
     target, credentials = _SECRET_TARGET.subn(_kept_prefix, target)
@@ -308,11 +312,8 @@ def write_full_report(findings: list[dict], config: dict | None = None) -> str:
     return str(path)
 
 
-BLOCK_LEAD = "agent-discipline-watcher blocked findings:"
-OBSERVE_LEAD = (
-    "agent-discipline-watcher is observing these, not blocking. "
-    "Judge each one and either repair it or state why it stands."
-)
+BLOCK_LEAD = notice_text("block_lead")
+OBSERVE_LEAD = notice_text("observe_lead")
 
 
 BLOCK_LEADS = Lead(BLOCK_LEAD, catalog_de.BLOCK_LEAD)
@@ -327,7 +328,8 @@ def compact_block(
     report_path: str | None = None,
 ) -> tuple[str, str]:
     max_rows = min(int((config or {}).get("max_rows", MAX_LISTED_ROWS)), MAX_LISTED_ROWS)
-    unique = [localized(finding) for finding in _deduplicated(findings, config)]
+    row_action = german_row_action(lead)
+    unique = [localized(finding, row_action) for finding in _deduplicated(findings, config)]
     report = report_path or write_full_report(unique, config)
     shown = _clip(report, MAX_COMPACT_FIELD_BYTES)
     german = all_german(unique)
@@ -360,13 +362,13 @@ def inherited_advice(findings: list[dict], config: dict | None = None) -> str:
     live = [finding for finding in findings if _resolve_outcome(finding, config) != Outcome.RELEASE]
     if not live:
         return ""
-    lead = (
-        f"agent-discipline-watcher: this file already carried {len(live)} findings "
-        "that predate this edit. Keep the work within the requested scope."
+    lead = Lead(
+        notice_text("baseline_lead", count=len(live)),
+        catalog_de.INHERITED_LEAD.format(count=len(live)),
+        catalog_de.PRESERVE_ACTION,
     )
-    german = f"ADW Lite: {len(live)} vorhandene Hinweise vor dieser Änderung."
-    inherited = [{**finding, "action": "Preserve existing content unless the user requested a change."} for finding in live]
-    return compact_block(inherited, config, lead=Lead(lead, german))[0]
+    inherited = [{**finding, "action": notice_text("inherited_action")} for finding in live]
+    return compact_block(inherited, config, lead=lead)[0]
 
 
 def _default_ledger_root() -> Path:
@@ -378,7 +380,7 @@ def _ledger_dir(root: str | os.PathLike[str] | None) -> Path:
 
 
 @contextmanager
-def ledger_lock(root: str | os.PathLike[str] | None):
+def ledger_lock(root: str | os.PathLike[str] | None) -> Iterator[None]:
     directory = _ledger_dir(root)
     directory.mkdir(parents=True, exist_ok=True)
     descriptor = os.open(directory / LEDGER_LOCK_FILENAME, os.O_CREAT | os.O_RDWR, 0o600)
@@ -405,9 +407,11 @@ def _ledger_row(**fields) -> dict:
 def append_row(row: dict, root: str | os.PathLike[str] | None = None) -> None:
     try:
         line = json.dumps(row, ensure_ascii=True)
-        with ledger_lock(root):
-            with (_ledger_dir(root) / LEDGER_FILENAME).open("a", encoding="utf-8") as handle:
-                handle.write(line + "\n")
+        with (
+            ledger_lock(root),
+            (_ledger_dir(root) / LEDGER_FILENAME).open("a", encoding="utf-8") as handle,
+        ):
+            handle.write(line + "\n")
     except Exception as exc:
         sys.stderr.write(f"agent-discipline-watcher: ledger append failed: {exc}\n")
 

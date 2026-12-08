@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from lib import catalog_de
+from lib.catalog_actions import notice_text
 from lib.config import resolve_outcome
 from lib.finding_output import Lead
 from lib.findings import Finding, Outcome
@@ -13,9 +14,6 @@ def imported_advice(findings: list[dict | Finding], config: dict | None = None) 
     if not live:
         return ""
     files = len({str(finding.get("path") or "") for finding in live})
-    lead = (
-        f"agent-discipline-watcher: imported content, not yours. {len(live)} findings in {files} "
-        "copied files. Nothing blocks. Fix them only if you now own this content."
-    )
+    lead = notice_text("import_lead", count=len(live), files=files)
     german = catalog_de.IMPORTED_LEAD.format(count=len(live), files=files)
     return compact_block(live, config, lead=Lead(lead, german))[0]
