@@ -25,6 +25,7 @@ AG_EVENTS = frozenset({
 })
 STOP_SKIP_REASONS = frozenset({"USER_CANCELED", "ERROR"})
 SUBAGENT_TYPE_KEY = "ag_subagent_type"
+_APP_DATA_DIRS = ("antigravity-cli", "antigravity", "antigravity-ide")
 _UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.IGNORECASE)
 _SENDER_RE = re.compile(r"\[Message\][^\n]*\bsender=([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\b", re.IGNORECASE)
 _CHILD_SCAN_BYTES = 65536
@@ -85,6 +86,9 @@ def _base_payload(event: str, payload: dict[str, Any]) -> dict[str, Any]:
     }
     if hook_name:
         base["hook_event_name"] = hook_name
+    artifact_dir = _str_field(payload, "artifactDirectoryPath")
+    if artifact_dir:
+        base["artifact_dir"] = artifact_dir
     base.update(_agent_fields(payload))
     for key in ("source", "turn_id"):
         value = _str_field(payload, key)
@@ -185,26 +189,70 @@ def _record_invoke_calls(entry: dict[str, Any], step_index: int, pending_calls: 
             pending_calls[step_index + 1 + idx] = type_name
 
 
+def _matched_invoke_type(entry: dict[str, Any], pending_calls: dict[int, str], conv_re: re.Pattern[str]) -> str:
+    step_index = entry.get("step_index")
+    if not isinstance(step_index, int):
+        return ""
+    candidate = pending_calls.get(step_index)
+    content = entry.get("content")
+    if candidate and isinstance(content, str) and conv_re.search(content) is not None:
+        return candidate
+    return ""
+
+
+def _step_subagent_type(entry: dict[str, Any], pending_calls: dict[int, str], conv_re: re.Pattern[str]) -> str:
+    source, entry_type, step_index = entry.get("source"), entry.get("type"), entry.get("step_index")
+    if source == "MODEL" and entry_type == "PLANNER_RESPONSE" and isinstance(step_index, int):
+        _record_invoke_calls(entry, step_index, pending_calls)
+        return ""
+    if source == "MODEL" and entry_type == "GENERIC":
+        return _matched_invoke_type(entry, pending_calls, conv_re)
+    return ""
+
+
 def _subagent_type_from_parent_transcript(parent_path: Path, child_id: str) -> str:
     pending_calls: dict[int, str] = {}
-    expected_quoted = f'"conversationId": "{child_id}"'
-    expected_compact = f'"conversationId":"{child_id}"'
+    conv_re = re.compile(rf'"conversationId"\s*:\s*"{re.escape(child_id)}"')
     for line in _read_tail_lines(parent_path, _PARENT_SCAN_BYTES):
         entry = _parse_json_dict(line)
         if entry is None:
             continue
-        source, entry_type, step_index = entry.get("source"), entry.get("type"), entry.get("step_index")
-        if not isinstance(step_index, int):
-            continue
-        if source == "MODEL" and entry_type == "PLANNER_RESPONSE":
-            _record_invoke_calls(entry, step_index, pending_calls)
-            continue
-        if source == "MODEL" and entry_type == "GENERIC":
-            candidate = pending_calls.get(step_index)
-            content = entry.get("content")
-            if candidate and isinstance(content, str) and (expected_quoted in content or expected_compact in content):
-                return candidate
+        matched = _step_subagent_type(entry, pending_calls, conv_re)
+        if matched:
+            return matched
     return ""
+
+
+def _transcript_from_artifact_dir(artifact_dir: str, session_id: str) -> Path | None:
+    if not artifact_dir:
+        return None
+    art = Path(artifact_dir)
+    for base in (art, art.parent):
+        if base.name != session_id:
+            continue
+        candidate = base / ".system_generated" / "logs" / "transcript.jsonl"
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def _resolve_child_transcript(payload: dict[str, Any], session_id: str) -> Path | None:
+    if _UUID_RE.fullmatch(session_id) is None:
+        return None
+    transcript = _str_field(payload, "transcript_path")
+    if transcript:
+        candidate = Path(transcript)
+        if _is_valid_transcript_path(candidate, session_id) and candidate.is_file():
+            return candidate
+    from_art = _transcript_from_artifact_dir(_str_field(payload, "artifact_dir"), session_id)
+    if from_art is not None:
+        return from_art
+    home = Path.home()
+    for app_dir in _APP_DATA_DIRS:
+        candidate = home / ".gemini" / app_dir / "brain" / session_id / ".system_generated" / "logs" / "transcript.jsonl"
+        if candidate.is_file():
+            return candidate
+    return None
 
 
 def _read_cached_subagent_type(session_id: str, state_root: str | Path | None) -> str | None:
@@ -227,23 +275,23 @@ def resolve_subagent_type(payload: dict[str, Any], state_root: str | Path | None
     if isinstance(stated, str) and stated:
         return stated
     session_id = _str_field(payload, "session_id")
-    transcript = _str_field(payload, "transcript_path")
-    if not session_id or not transcript:
+    if not session_id:
         return ""
     cached = _read_cached_subagent_type(session_id, state_root)
     if cached is not None:
         return cached
-    child_path = Path(transcript)
-    if not _is_valid_transcript_path(child_path, session_id):
+    child_path = _resolve_child_transcript(payload, session_id)
+    if child_path is None:
         return ""
     parent_id = _parent_id_from_child_transcript(child_path)
     if not parent_id or _UUID_RE.fullmatch(parent_id) is None:
-        _write_cached_subagent_type(session_id, "", state_root)
         return ""
     parent_path = child_path.parents[3] / parent_id / ".system_generated" / "logs" / "transcript.jsonl"
     resolved = _subagent_type_from_parent_transcript(parent_path, session_id)
-    _write_cached_subagent_type(session_id, resolved, state_root)
-    return resolved
+    if resolved:
+        _write_cached_subagent_type(session_id, resolved, state_root)
+        return resolved
+    return ""
 
 
 def _resolved_target(raw_path: str, cwd: str) -> Path:
