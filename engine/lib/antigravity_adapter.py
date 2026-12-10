@@ -1,14 +1,17 @@
 from __future__ import annotations
 
+import json
+import re
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any, NamedTuple
 
 try:
-    from . import pending_advice, regular_file
+    from . import pending_advice, regular_file, session_state
 except ImportError:
     import pending_advice
     import regular_file
+    import session_state
 
 AG_PRE_INVOCATION = "PreInvocation"
 AG_POST_INVOCATION = "PostInvocation"
@@ -21,6 +24,11 @@ AG_EVENTS = frozenset({
     "Stop",
 })
 STOP_SKIP_REASONS = frozenset({"USER_CANCELED", "ERROR"})
+SUBAGENT_TYPE_KEY = "ag_subagent_type"
+_UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.IGNORECASE)
+_SENDER_RE = re.compile(r"\[Message\][^\n]*\bsender=([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\b", re.IGNORECASE)
+_CHILD_SCAN_BYTES = 65536
+_PARENT_SCAN_BYTES = 2 * 1024 * 1024
 ToolNormalizer = Callable[[dict[str, Any], str], tuple[str, dict[str, Any]]]
 
 
@@ -46,6 +54,22 @@ def _cwd_of(fields: dict[str, Any]) -> str:
     return next((entry for entry in workspaces if isinstance(entry, str) and entry), "")
 
 
+def _agent_fields(payload: dict[str, Any]) -> dict[str, Any]:
+    fields: dict[str, Any] = {}
+    agent_id = _str_field(payload, "agentId") or _str_field(payload, "agent_id")
+    if agent_id:
+        fields["agent_id"] = agent_id
+    agent_type = (
+        _str_field(payload, "agentType")
+        or _str_field(payload, "subagentType")
+        or _str_field(payload, "agentName")
+        or _str_field(payload, "agent_type")
+    )
+    if agent_type:
+        fields["agent_type"] = agent_type
+    return fields
+
+
 def _base_payload(event: str, payload: dict[str, Any]) -> dict[str, Any]:
     hook_name = event or _str_field(payload, "hookEventName") or _str_field(payload, "hook_event_name")
     stop_active = (
@@ -61,11 +85,165 @@ def _base_payload(event: str, payload: dict[str, Any]) -> dict[str, Any]:
     }
     if hook_name:
         base["hook_event_name"] = hook_name
-    for key in ("source", "turn_id", "agent_id", "agent_type"):
+    base.update(_agent_fields(payload))
+    for key in ("source", "turn_id"):
         value = _str_field(payload, key)
         if value:
             base[key] = value
     return base
+
+
+def _is_valid_transcript_path(transcript_path: Path, session_id: str) -> bool:
+    if _UUID_RE.fullmatch(session_id) is None or len(transcript_path.parents) < 4:
+        return False
+    return (
+        transcript_path.name == "transcript.jsonl"
+        and transcript_path.parent.name == "logs"
+        and transcript_path.parents[1].name == ".system_generated"
+        and transcript_path.parents[2].name == session_id
+    )
+
+
+def _parent_id_from_child_transcript(child_path: Path) -> str:
+    try:
+        with child_path.open(encoding="utf-8", errors="replace") as handle:
+            raw = handle.read(_CHILD_SCAN_BYTES)
+    except OSError:
+        return ""
+    for line in raw.splitlines():
+        if not line.strip():
+            continue
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(entry, dict):
+            continue
+        if entry.get("source") != "SYSTEM" or entry.get("type") != "SYSTEM_MESSAGE":
+            continue
+        content = entry.get("content")
+        if not isinstance(content, str):
+            continue
+        match = _SENDER_RE.search(content)
+        if match is not None:
+            return match.group(1)
+    return ""
+
+
+def _read_tail_bytes(path: Path, limit: int) -> bytes:
+    with path.open("rb") as handle:
+        handle.seek(0, 2)
+        size = handle.tell()
+        if size <= limit:
+            handle.seek(0)
+            return handle.read()
+        handle.seek(size - limit)
+        handle.readline()
+        return handle.read()
+
+
+def _read_tail_lines(path: Path, limit: int) -> list[str]:
+    try:
+        raw = _read_tail_bytes(path, limit)
+    except OSError:
+        return []
+    return raw.decode("utf-8", errors="replace").splitlines()
+
+
+def _unwrap_type_name(raw_type: object) -> str:
+    if not isinstance(raw_type, str):
+        return ""
+    if raw_type.startswith('"') and raw_type.endswith('"'):
+        try:
+            decoded = json.loads(raw_type)
+        except ValueError:
+            return ""
+        return decoded if isinstance(decoded, str) else ""
+    return raw_type
+
+
+def _parse_json_dict(line: str) -> dict[str, Any] | None:
+    if not line.strip():
+        return None
+    try:
+        entry = json.loads(line)
+    except ValueError:
+        return None
+    return entry if isinstance(entry, dict) else None
+
+
+def _record_invoke_calls(entry: dict[str, Any], step_index: int, pending_calls: dict[int, str]) -> None:
+    tool_calls = entry.get("tool_calls")
+    if not isinstance(tool_calls, list):
+        return
+    for idx, call in enumerate(tool_calls):
+        if not isinstance(call, dict) or call.get("name") != "invoke_subagent":
+            continue
+        args = call.get("args")
+        type_name = _unwrap_type_name(args.get("TypeName")) if isinstance(args, dict) else ""
+        if type_name:
+            pending_calls[step_index + 1 + idx] = type_name
+
+
+def _subagent_type_from_parent_transcript(parent_path: Path, child_id: str) -> str:
+    pending_calls: dict[int, str] = {}
+    expected_quoted = f'"conversationId": "{child_id}"'
+    expected_compact = f'"conversationId":"{child_id}"'
+    for line in _read_tail_lines(parent_path, _PARENT_SCAN_BYTES):
+        entry = _parse_json_dict(line)
+        if entry is None:
+            continue
+        source, entry_type, step_index = entry.get("source"), entry.get("type"), entry.get("step_index")
+        if not isinstance(step_index, int):
+            continue
+        if source == "MODEL" and entry_type == "PLANNER_RESPONSE":
+            _record_invoke_calls(entry, step_index, pending_calls)
+            continue
+        if source == "MODEL" and entry_type == "GENERIC":
+            candidate = pending_calls.get(step_index)
+            content = entry.get("content")
+            if candidate and isinstance(content, str) and (expected_quoted in content or expected_compact in content):
+                return candidate
+    return ""
+
+
+def _read_cached_subagent_type(session_id: str, state_root: str | Path | None) -> str | None:
+    try:
+        stored = session_state.read_state(session_id, state_root).get(SUBAGENT_TYPE_KEY)
+    except (OSError, ValueError, TypeError):
+        return None
+    return stored if isinstance(stored, str) else None
+
+
+def _write_cached_subagent_type(session_id: str, resolved: str, state_root: str | Path | None) -> None:
+    try:
+        session_state.update_state(session_id, lambda state: {**state, SUBAGENT_TYPE_KEY: resolved}, state_root)
+    except (OSError, ValueError, TypeError):
+        return
+
+
+def resolve_subagent_type(payload: dict[str, Any], state_root: str | Path | None) -> str:
+    stated = payload.get("agent_type")
+    if isinstance(stated, str) and stated:
+        return stated
+    session_id = _str_field(payload, "session_id")
+    transcript = _str_field(payload, "transcript_path")
+    if not session_id or not transcript:
+        return ""
+    cached = _read_cached_subagent_type(session_id, state_root)
+    if cached is not None:
+        return cached
+    child_path = Path(transcript)
+    if not _is_valid_transcript_path(child_path, session_id):
+        return ""
+    parent_id = _parent_id_from_child_transcript(child_path)
+    if not parent_id or _UUID_RE.fullmatch(parent_id) is None:
+        _write_cached_subagent_type(session_id, "", state_root)
+        return ""
+    parent_path = child_path.parents[3] / parent_id / ".system_generated" / "logs" / "transcript.jsonl"
+    resolved = _subagent_type_from_parent_transcript(parent_path, session_id)
+    _write_cached_subagent_type(session_id, resolved, state_root)
+    return resolved
 
 
 def _resolved_target(raw_path: str, cwd: str) -> Path:

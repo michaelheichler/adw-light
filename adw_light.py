@@ -123,6 +123,10 @@ def _dispatch_antigravity(event: str, payload: dict, config: dict, *, started_at
             else {}
         )
         return adapter.format_response(event, delivered, normalized.payload, config)
+    if normalized.event == "PreToolUse" and not normalized.payload.get("agent_type"):
+        resolved_type = adapter.resolve_subagent_type(normalized.payload, config.get("state_root"))
+        if resolved_type:
+            normalized = normalized._replace(payload={**normalized.payload, "agent_type": resolved_type})
     raw = run(normalized.event, normalized.payload, config, started_at=started_at)
     return adapter.format_response(event, raw, normalized.payload, config)
 
