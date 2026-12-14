@@ -7,11 +7,15 @@ import subprocess
 import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path
+from types import ModuleType
+from typing import NoReturn
 
 try:
     from .git_errors import GitPortError, NotARepository
+    from .git_renames import parse_staged_renames
 except ImportError:
     from git_errors import GitPortError, NotARepository
+    from git_renames import parse_staged_renames
 
 LIST_SECONDS = 2
 GREP_SECONDS = 5
@@ -90,45 +94,87 @@ def _bounded_bytes(root: Path, args: list[str], until: float | None) -> bytes | 
     return result.stdout if result.returncode == 0 else None
 
 
-def _optional_bytes(root: Path, *args: str) -> bytes | None:
+def _baseline_api() -> ModuleType:
     try:
-        result = subprocess.run(["git", *args], cwd=root, capture_output=True, timeout=LIST_SECONDS, check=False)
+        from . import baseline as module
+    except ImportError:
+        import baseline as module
+    return module
+
+
+def _check_deadline(until: float | None) -> float | None:
+    return None if until is None else _baseline_api().remaining(until)
+
+
+def _raise_out_of_time(exc: BaseException) -> NoReturn:
+    raise _baseline_api().OutOfTime from exc
+
+
+def _bounded_timeout(default_seconds: int | float, until: float | None) -> int | float:
+    left = _check_deadline(until)
+    return default_seconds if left is None else min(float(default_seconds), left)
+
+
+def _optional_bytes(root: Path, *args: str, until: float | None = None) -> bytes | None:
+    timeout = _bounded_timeout(LIST_SECONDS, until)
+    try:
+        completed = subprocess.run(
+            ["git", *args], cwd=root, capture_output=True, timeout=timeout, check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        if until is not None:
+            _raise_out_of_time(exc)
+        return None
     except (OSError, subprocess.SubprocessError):
         return None
-    return result.stdout if result.returncode == 0 else None
+    _check_deadline(until)
+    return completed.stdout if completed.returncode == 0 else None
 
 
 def _baseline(root: Path, args: list[str], until: float | None, stdin: str | None = None) -> str | None:
+    api = _baseline_api()
+    left = api.remaining(until)
+    timeout = api.GIT_TIMEOUT_SECONDS if left is None else min(api.GIT_TIMEOUT_SECONDS, left)
     try:
-        from .baseline import GIT_TIMEOUT_SECONDS, remaining
-    except ImportError:
-        from baseline import GIT_TIMEOUT_SECONDS, remaining
-    left = remaining(until)
-    timeout = GIT_TIMEOUT_SECONDS if left is None else min(GIT_TIMEOUT_SECONDS, left)
-    try:
-        result = subprocess.run(
+        completed = subprocess.run(
             ["git", *args], cwd=str(root), text=True, capture_output=True, input=stdin,
             check=True, timeout=timeout, errors="replace",
         )
-    except subprocess.TimeoutExpired:
-        remaining(until)
+    except subprocess.TimeoutExpired as exc:
+        if left is not None and left <= api.GIT_TIMEOUT_SECONDS:
+            _raise_out_of_time(exc)
+        api.remaining(until)
         return None
     except (OSError, subprocess.SubprocessError):
         return None
-    return result.stdout
+    if until is not None:
+        api.remaining(until)
+    return completed.stdout
 
 
 def _failure(root: Path, args: Sequence[str]) -> GitPortError:
     return GitPortError(f"git {' '.join(args)} failed in {root}")
 
 
-def _listing(root: Path, args: list[str], index_file: Path | None = None, *, empty: int | None = None) -> list[str]:
+def _listing(
+    root: Path, args: list[str], index_file: Path | None = None,
+    *, empty: int | None = None, until: float | None = None,
+) -> list[str]:
+    timeout = _bounded_timeout(30, until)
     try:
-        done = subprocess.run(["git", *args], cwd=root, capture_output=True, env=_env(index_file), timeout=30)
+        done = subprocess.run(
+            ["git", *args], cwd=root, capture_output=True, env=_env(index_file),
+            timeout=timeout, check=False,
+        )
     except FileNotFoundError as exc:
         raise NotARepository("git is not available") from exc
+    except subprocess.TimeoutExpired as exc:
+        if until is not None:
+            _raise_out_of_time(exc)
+        raise _failure(root, args[:1]) from exc
     except (OSError, subprocess.SubprocessError) as exc:
         raise _failure(root, args[:1]) from exc
+    _check_deadline(until)
     if done.returncode == empty:
         return []
     if done.returncode == 128:
@@ -159,23 +205,32 @@ def _strict(root: Path, args: list[str], index_file: Path | None = None) -> str 
 
 
 def _index_read(
-    command: list[str], root: Path, env: dict[str, str] | None, limit: int | None,
+    command: list[str], root: Path, env: dict[str, str] | None,
+    limit: int | None, until: float | None = None,
 ) -> bytes:
-    if limit is None:
-        done = subprocess.run(
-            command, cwd=root, env=env, capture_output=True, check=True, timeout=30,
-        )
-        return done.stdout
-    pipes = {"stdout": subprocess.PIPE, "stderr": subprocess.DEVNULL}
-    with subprocess.Popen(command, cwd=root, env=env, **pipes) as process:
-        try:
-            wanted = max(limit, 1)
-            data = process.stdout.read(wanted) if process.stdout else b""
-            if len(data) < wanted and process.wait(timeout=30):
-                raise subprocess.CalledProcessError(process.returncode, command)
-            return data[:limit]
-        finally:
-            process.kill()
+    timeout = _bounded_timeout(30, until)
+    try:
+        if limit is None:
+            done = subprocess.run(
+                command, cwd=root, env=env, capture_output=True, check=True, timeout=timeout,
+            )
+            _check_deadline(until)
+            return done.stdout
+        pipes = {"stdout": subprocess.PIPE, "stderr": subprocess.DEVNULL}
+        with subprocess.Popen(command, cwd=root, env=env, **pipes) as process:
+            try:
+                wanted = max(limit, 1)
+                raw_bytes = process.stdout.read(wanted) if process.stdout else b""
+                if len(raw_bytes) < wanted and process.wait(timeout=timeout):
+                    raise subprocess.CalledProcessError(process.returncode, command)
+                _check_deadline(until)
+                return raw_bytes[:limit]
+            finally:
+                process.kill()
+    except subprocess.TimeoutExpired as exc:
+        if until is not None:
+            _raise_out_of_time(exc)
+        raise
 
 
 class CliGitView:
@@ -230,8 +285,8 @@ class CliGitView:
         data = _bounded_bytes(root, args, until)
         return None if data is None else [os.fsdecode(row) for row in data.split(b"\0") if row]
 
-    def head_bytes(self, root: Path, path: str) -> bytes | None:
-        return _optional_bytes(root, "show", f"HEAD:{path}")
+    def head_bytes(self, root: Path, path: str, *, until: float | None = None) -> bytes | None:
+        return _optional_bytes(root, "show", f"HEAD:{path}", until=until)
 
 
     def clean_blob_ids(self, root: Path) -> dict[str, str] | None:
@@ -252,8 +307,10 @@ class CliGitView:
         folded = ["--directory"] if directory else []
         return _git_list(["ls-files", "-z", "--others", "--ignored", "--exclude-standard", *folded, *spec], root, timeout)
 
-    def index_paths(self, root: Path, index_file: Path | None = None) -> list[str] | None:
-        return _listing(root, ["ls-files", "-z"], index_file)
+    def index_paths(
+        self, root: Path, index_file: Path | None = None, *, until: float | None = None,
+    ) -> list[str] | None:
+        return _listing(root, ["ls-files", "-z"], index_file, until=until)
 
     def tree_paths(self, root: Path, tree: str, pathspecs: Sequence[str], *, until: float | None = None) -> list[str] | None:
         if tree.startswith("-"):
@@ -324,6 +381,31 @@ class CliGitView:
         text = _strict(root, ["diff", "--cached", "--name-only", "-z", "--diff-filter=ACMR"], index_file)
         return None if text is None else [path for path in text.split("\0") if path]
 
+    def staged_renames(
+        self, root: Path, revision: str = "HEAD", index_file: Path | None = None,
+        *, until: float | None = None,
+    ) -> dict[str, str] | None:
+        if not revision or revision.startswith("-"):
+            return None
+        timeout = _bounded_timeout(30, until)
+        command = [
+            "git", "-c", "diff.renames=true", "diff", "--cached", "--raw", "-z",
+            "-M", "--no-abbrev", "--end-of-options", revision, "--",
+        ]
+        try:
+            done = subprocess.run(
+                command, cwd=root, capture_output=True, env=_env(index_file),
+                timeout=timeout, check=False,
+            )
+        except subprocess.TimeoutExpired as exc:
+            if until is not None:
+                _raise_out_of_time(exc)
+            return None
+        except (OSError, subprocess.SubprocessError):
+            return None
+        _check_deadline(until)
+        return None if done.returncode != 0 else parse_staged_renames(done.stdout)
+
     def diff_paths(self, root: Path, spans: Sequence[str]) -> list[str] | None:
         if any(span.startswith("-") for span in spans):
             return None
@@ -342,12 +424,15 @@ class CliGitView:
         args = ["show", f"{revision}:{path}"]
         return _baseline(root, args, until) if until is not None or (timeout == 2 and errors == "replace") else _optional(root, *args, errors=errors, timeout=timeout)
 
-    def index_bytes(self, root: Path, path: str, index_file: Path | None = None, *, limit: int | None = None) -> bytes:
+    def index_bytes(
+        self, root: Path, path: str, index_file: Path | None = None,
+        *, limit: int | None = None, until: float | None = None,
+    ) -> bytes:
         if limit is not None and limit < 0:
             raise ValueError("negative byte limit")
         command = ["git", "show", ":" + path]
         try:
-            return _index_read(command, root, _env(index_file), limit)
+            return _index_read(command, root, _env(index_file), limit, until=until)
         except (OSError, subprocess.SubprocessError) as exc:
             raise _failure(root, command[1:]) from exc
 

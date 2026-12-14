@@ -1,6 +1,19 @@
 {
-  "commit_script_resolution": ["lib.commit_inputs", "lib.script_directory", "lib.script_files"],
-  "plugin_runtime": ["adw_light", "pre_bash", "lib.antigravity_adapter", "lib.config_roots", "lib.protected", "lib.adw_copies", "lib.update_policy", "lib.session_state"],
+  "commit_script_resolution": [
+    "lib.commit_inputs",
+    "lib.script_directory",
+    "lib.script_files"
+  ],
+  "plugin_runtime": [
+    "adw_light",
+    "pre_bash",
+    "lib.antigravity_adapter",
+    "lib.config_roots",
+    "lib.protected",
+    "lib.adw_copies",
+    "lib.update_policy",
+    "lib.session_state"
+  ],
   "revision": "ff17539d2614816e880fbb497214e24c77e03740",
   "modules": [
     "batch",
@@ -17,6 +30,7 @@
     "lib.blocker_state",
     "lib.brace_functions",
     "lib.canonical",
+    "lib.canonical_licenses",
     "lib.captured_output",
     "lib.office_text",
     "lib.catalog",
@@ -30,6 +44,7 @@
     "lib.comment_directives",
     "lib.comment_rules",
     "lib.comment_shapes",
+    "lib.comment_wp_header",
     "lib.commit_command",
     "lib.commit_command_words",
     "lib.commit_functions",
@@ -38,6 +53,9 @@
     "lib.commit_inputs",
     "lib.commit_positional",
     "lib.commit_processes",
+    "lib.commit_renames",
+    "lib.git_renames",
+    "lib.commit_staged_scan",
     "lib.commit_segments",
     "lib.commit_shapes",
     "lib.commit_shell_structure",

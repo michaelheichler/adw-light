@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import time
 from collections.abc import Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
 
 try:
@@ -123,16 +124,50 @@ def _current(path: Path, text: str | None) -> str | None:
         return None
 
 
-def colon_ownership(path: str, rows: list[dict], befores: Sequence[str], cfg: dict) -> tuple[list[dict], list[dict], list[dict]]:
+@dataclass(frozen=True, slots=True)
+class _ScanSession:
+    check: Check
+    cache: dict[str, list[dict]] = field(default_factory=dict)
+
+
+def _cached_scan(
+    path: str, before: str, cfg: dict, session: _ScanSession | None,
+) -> list[dict]:
+    if session is not None and before in session.cache:
+        session.check()
+        return session.cache[before]
+    if session is not None:
+        fits_deadline(before, session.check)
+    rows = scan_all(path, before, cfg)
+    if session is not None:
+        session.cache[before] = rows
+    return rows
+
+
+def colon_ownership(
+    path: str,
+    rows: list[dict],
+    befores: Sequence[str],
+    cfg: dict,
+    *,
+    session: _ScanSession | None = None,
+) -> tuple[list[dict], list[dict], list[dict]]:
     ordinary = [row for row in rows if row["rule"] != "prose_colon"]
     colons = [row for row in rows if row["rule"] == "prose_colon"]
     if not colons:
         return ordinary, [], []
     minimum = min(row["occurrences"] for row in colons)
-    counts = (row["occurrences"] for before in befores if before.count(":") >= minimum
-              for row in scan_all(path, before, cfg) if row["rule"] == "prose_colon")
+    counts = (
+        row["occurrences"]
+        for before in befores
+        if before.count(":") >= minimum
+        for row in _cached_scan(path, before, cfg, session)
+        if row["rule"] == "prose_colon"
+    )
     prior = max(counts, default=0)
-    return ordinary, [row for row in colons if row["occurrences"] > prior], [row for row in colons if row["occurrences"] <= prior]
+    added = [row for row in colons if row["occurrences"] > prior]
+    carried = [row for row in colons if row["occurrences"] <= prior]
+    return ordinary, added, carried
 
 
 def _span(row: dict) -> tuple[object, int, int]:
@@ -146,11 +181,21 @@ def _is_prose_run(row: dict) -> bool:
 
 
 def carried_prose_runs(
-    path: str, owned: list[dict], befores: Sequence[str], cfg: dict,
+    path: str,
+    owned: list[dict],
+    befores: Sequence[str],
+    cfg: dict,
+    *,
+    session: _ScanSession | None = None,
 ) -> tuple[list[dict], list[dict]]:
     if not any(_is_prose_run(row) for row in owned):
         return owned, []
-    earlier = {_span(row) for before in befores for row in scan_all(path, before, cfg) if _is_prose_run(row)}
+    earlier = {
+        _span(row)
+        for before in befores
+        for row in _cached_scan(path, before, cfg, session)
+        if _is_prose_run(row)
+    }
     carried = [row for row in owned if _is_prose_run(row) and _span(row) in earlier]
     kept = {id(row) for row in carried}
     return [row for row in owned if id(row) not in kept], carried
@@ -169,9 +214,22 @@ def _owned_split(path: Path, findings: list[dict], befores: list[str], text: str
     current = _current(path, text)
     if current is None or all(row.get("rule") in OWNED_RULES for row in findings):
         return findings, []
-    ordinary, added, carried = colon_ownership(str(path), findings, befores, cfg)
-    owned, inherited = partition(ordinary, compare_any(str(path), befores, current, check)) if ordinary else ([], [])
-    owned, runs = carried_prose_runs(str(path), owned, befores, cfg)
+    unique_befores = list(dict.fromkeys(befores))
+    if current in unique_befores:
+        check()
+        owned = [row for row in findings if row.get("rule") in OWNED_RULES]
+        inherited = [row for row in findings if row.get("rule") not in OWNED_RULES]
+        return owned, inherited
+    session = _ScanSession(check)
+    ordinary, added, carried = colon_ownership(
+        str(path), findings, unique_befores, cfg, session=session,
+    )
+    if ordinary:
+        provenance = compare_any(str(path), unique_befores, current, check)
+        owned, inherited = partition(ordinary, provenance)
+    else:
+        owned, inherited = [], []
+    owned, runs = carried_prose_runs(str(path), owned, unique_befores, cfg, session=session)
     return owned + added, inherited + carried + runs
 
 
@@ -280,11 +338,24 @@ def split_fallback_with_snapshot(
     return [], rows if baseline_mode(cfg) == "report" else []
 
 
-def split_against(texts: Texts, path: str, findings: list[dict], cfg: dict, text: str) -> tuple[list[dict], list[dict]]:
+def split_against(
+    texts: Texts,
+    path: str,
+    findings: list[dict],
+    cfg: dict,
+    text: str,
+    *,
+    until: float | None = None,
+) -> tuple[list[dict], list[dict]]:
     present = [before for before in texts if before is not None]
     if not findings or not present or baseline_mode(cfg) == "none":
+        if until is not None:
+            remaining(until)
         return findings, []
-    return _split_texts(Path(path), findings, cfg, present, text, _deadline_check(None))
+    split_result = _split_texts(Path(path), findings, cfg, present, text, _deadline_check(until))
+    if until is not None:
+        remaining(until)
+    return split_result
 
 
 def strip_committed(
@@ -293,5 +364,13 @@ def strip_committed(
     return split_committed(path, findings, cfg, text, until=until)[0]
 
 
-def strip_against(texts: Texts, path: str, findings: list[dict], cfg: dict, text: str) -> list[dict]:
-    return split_against(texts, path, findings, cfg, text)[0]
+def strip_against(
+    texts: Texts,
+    path: str,
+    findings: list[dict],
+    cfg: dict,
+    text: str,
+    *,
+    until: float | None = None,
+) -> list[dict]:
+    return split_against(texts, path, findings, cfg, text, until=until)[0]

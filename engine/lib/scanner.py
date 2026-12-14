@@ -22,6 +22,7 @@ try:
         scan_input,
         test_rules,
     )
+    from .canonical_licenses import canonical_license_ranges
     from .catalog_actions import action_text
     from .code_length_scan import _file_length_findings, _function_length_findings, file_length_findings
     from .comment_rules import is_readable_comment, scan_comment_contract, scan_comment_line, shape_passed_removed
@@ -88,6 +89,7 @@ except ImportError:
     import reporting
     import scan_input
     import test_rules
+    from canonical_licenses import canonical_license_ranges
     from catalog_actions import action_text
     from code_length_scan import _file_length_findings, _function_length_findings, file_length_findings
     from comment_rules import is_readable_comment, scan_comment_contract, scan_comment_line, shape_passed_removed
@@ -548,7 +550,9 @@ def _view_findings(context: _ScanContext, source: CommentSource, scan_view: _Sca
     findings = _unconditional_findings(context, docs)
     if _is_exempt(context.path, context.config):
         return findings
-    masked = _masked_view(context, source, scan_view.hidden_ranges)
+    masked = _masked_view(
+        context, source, scan_view.hidden_ranges, document=scan_view.document
+    )
     sources = _line_sources(context, masked, docs.source)
     if "code" in context.active_families and context.code_file:
         findings.extend(_scan_code_file(context, scan_view.comment_source))
@@ -565,16 +569,32 @@ def _view_findings(context: _ScanContext, source: CommentSource, scan_view: _Sca
 
 
 def _masked_view(
-    context: _ScanContext, source: CommentSource, hidden_ranges: tuple[tuple[int, int], ...],
+    context: _ScanContext,
+    source: CommentSource,
+    hidden_ranges: tuple[tuple[int, int], ...],
+    *,
+    document: bool = True,
 ) -> str:
     if source.mixed:
         masked = render_regions(context.text, source.regions, {RegionKind.VISIBLE_PROSE})
     else:
         masked = _mask_markup(context.path, context.text)
-    masked = _mask_hidden_ranges(masked, hidden_ranges)
+    license_ranges = _license_hidden_ranges(context, source, document=document)
+    masked = _mask_hidden_ranges(masked, (*hidden_ranges, *license_ranges))
     if context.prose:
         masked = mask_double_quoted(masked)
     return masked
+
+
+def _license_hidden_ranges(
+    context: _ScanContext,
+    source: CommentSource,
+    *,
+    document: bool,
+) -> tuple[tuple[int, int], ...]:
+    if not (document and context.prose) or source.mixed:
+        return ()
+    return canonical_license_ranges(context.path, context.text)
 
 
 

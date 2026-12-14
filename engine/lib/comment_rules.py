@@ -18,6 +18,7 @@ try:
         tool_switch,
     )
     from .comment_reason import MARKER, states_why
+    from .comment_wp_header import wordpress_plugin_header_metadata_lines
     from .comment_shapes import (
         NO_AUTHORS,
         CommentRow,
@@ -43,6 +44,7 @@ except ImportError:
         tool_switch,
     )
     from comment_reason import MARKER, states_why
+    from comment_wp_header import wordpress_plugin_header_metadata_lines as _flat_wp_header_lines
     from comment_shapes import (
         NO_AUTHORS,
         CommentRow,
@@ -59,6 +61,7 @@ except ImportError:
     from test_rules.principle_citation import without_verified_citations
 
     comment_shapes = flat_comment_shapes
+    wordpress_plugin_header_metadata_lines = _flat_wp_header_lines
 
 COMMENT_CHAR_CAP = 80
 BYTE_ORDER_MARK = "\ufeff"
@@ -189,10 +192,15 @@ def _comment_body_lines(text: str) -> list[tuple[int, str, str]]:
 def _normalize_block_comments(text: str, path: str = "") -> str:
     if path and _globs_look_like_blocks(path):
         return text
+    wp_metadata_lines = wordpress_plugin_header_metadata_lines(path, text) if path else frozenset()
     def replace(match: re.Match) -> str:
+        start_line = text.count("\n", 0, match.start()) + 1 if wp_metadata_lines else 0
         output = []
-        for line in match.group("block").splitlines(keepends=True):
+        for offset, line in enumerate(match.group("block").splitlines(keepends=True)):
             ending = line[len(line.rstrip("\r\n")):]
+            if wp_metadata_lines and start_line + offset in wp_metadata_lines:
+                output.append(ending)
+                continue
             body = line.rstrip("\r\n").strip()
             if body not in {"/*", "/**", "*/", "<!--", "-->"}:
                 body = re.sub(r"^(?:/\*+|<!--|\*)\s*|\s*(?:\*/|-->)$", "", body)

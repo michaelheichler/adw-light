@@ -10,8 +10,10 @@ from pathlib import Path
 
 try:
     from .git_errors import GitPortError, NotARepository
+    from .git_renames import match_staged_renames
 except ImportError:
     from git_errors import GitPortError, NotARepository
+    from git_renames import match_staged_renames
 
 
 _MAX_BYTES = 8 * 1024 * 1024
@@ -201,7 +203,8 @@ class FakeGitView:
         disk = self._scoped(root, self._state(root)["disk"])
         return sorted(set(tracked) | (disk.keys() - self.ignored_paths(root, list(disk))))
 
-    def head_bytes(self, root: Path, path: str) -> bytes | None:
+    def head_bytes(self, root: Path, path: str, *, until: float | None = None) -> bytes | None:
+        _deadline(until)
         return (self._revision(root, "HEAD") or {}).get(path)
 
 
@@ -242,7 +245,10 @@ class FakeGitView:
             return sorted({path.split("/")[0] + "/" if "/" in path else path for path in ignored})
         return ignored
 
-    def index_paths(self, root: Path, index_file: Path | None = None) -> list[str] | None:
+    def index_paths(
+        self, root: Path, index_file: Path | None = None, *, until: float | None = None,
+    ) -> list[str] | None:
+        _deadline(until)
         return sorted(self._scoped(root, self._listed_index(root, index_file)))
 
     def tree_paths(self, root: Path, tree: str, pathspecs: Sequence[str], *, until: float | None = None) -> list[str] | None:
@@ -308,6 +314,26 @@ class FakeGitView:
         head = self._revision(root, "HEAD") or {}
         return None if index is None else sorted(p for p in index if index[p] != head.get(p))
 
+    def staged_renames(
+        self,
+        root: Path,
+        revision: str = "HEAD",
+        index_file: Path | None = None,
+        *,
+        until: float | None = None,
+    ) -> dict[str, str] | None:
+        if not revision or revision.startswith("-"):
+            return None
+        _deadline(until)
+        base_tree = self._revision(root, revision)
+        index_tree = self._index(root, index_file)
+        if base_tree is None or index_tree is None:
+            return None
+        check = None if until is None else lambda: _deadline(until)
+        matched = match_staged_renames(base_tree, index_tree, check=check)
+        _deadline(until)
+        return matched
+
     def _lineage(self, root, commit):
         todo = [commit] if commit else []
         seen = set()
@@ -342,7 +368,16 @@ class FakeGitView:
         blob = (self._revision(root, revision) or {}).get(path)
         return None if blob is None else blob.decode("utf-8", errors).replace("\r\n", "\n").replace("\r", "\n")
 
-    def index_bytes(self, root: Path, path: str, index_file: Path | None = None, *, limit: int | None = None) -> bytes:
+    def index_bytes(
+        self,
+        root: Path,
+        path: str,
+        index_file: Path | None = None,
+        *,
+        limit: int | None = None,
+        until: float | None = None,
+    ) -> bytes:
+        _deadline(until)
         blob = (self._index(root, index_file) or {}).get(path)
         if limit is not None and limit < 0:
             raise ValueError("negative byte limit")

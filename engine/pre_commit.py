@@ -9,19 +9,28 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import NamedTuple
 
-from lib.baseline import split_against
 from lib.catalog_actions import notice_template, notice_text
 from lib.commit_command import GitCall, UnreadableCommit, bash_command, git_calls
 from lib import payloads, shell_snapshot
 from lib.commit_index_source import INDEX_WRITERS, commit_blobs, commit_reads_worktree, index_blobs, staged_additions
 from lib.commit_inputs import InvalidCommitFolder, RelocatedCommit, is_dynamic
+from lib.baseline import OutOfTime
+from lib.commit_renames import staged_test_renames
+from lib.commit_staged_scan import (
+    StagedScanBudget,
+    StagedScanResult,
+    budget_message,
+    first_staged_path,
+    record_deadline_gap,
+    scan_staged_blobs,
+)
 from lib.config import SURFACE_COMMIT, StorageRoots, effective_config, resolve_outcome
-from lib.fixture_prose import index_scan_config
+from lib.language_layer import TIME_BUDGET
 from lib.git_port import view
 from lib.hookio import (
     PARSE_FAILURE, advise, allow, claude_pretool_response, deny, fail_closed, read_payload, write_payload,
 )
-from lib.merge_state import incoming_commits, revision_text, session_start_head
+from lib.merge_state import incoming_commits, session_start_head
 from lib.not_checked import not_checked_row
 from lib.regular_file import read_regular_text
 from lib.payloads import cwd
@@ -29,8 +38,7 @@ from lib.path_policy import anchored
 from lib.reporting import (
     append_row, inherited_advice, record_findings, run_with_ledger, verdict_message,
 )
-from lib.scan_input import is_binary_content
-from lib.scanner import file_length_findings, scan_all, scannable_text
+from lib.scanner import scan_all
 from lib.shell_text import decode_ansi_c_value
 
 COMMIT_MESSAGE_PATH = "commit_message.md"
@@ -143,7 +151,7 @@ def _gate(context: _CommitRunContext, turn_id: str, commit_cwds: list[GitCall]) 
         row for text in collected.texts.values() for row in _scan_message(text, outer_cfg)
     ]
     stamp = _record_stamp(context, turn_id, started)
-    return _verdict(_CommitScan(repo_scans.rows, message_findings, outer_cfg), stamp)
+    return _verdict(_CommitScan(repo_scans.rows, message_findings, outer_cfg, repo_scans.budget_failure), stamp)
 
 
 class _MessageRead(NamedTuple):
@@ -197,6 +205,8 @@ def _verdict(scan: _CommitScan, stamp: _RecordStamp) -> dict:
     kind, message = verdict_message(decisions, scan.outer_config) if decisions else ("release", "")
     if kind == "block":
         return deny(message)
+    if scan.budget_failure:
+        return deny(f"{COMMIT_REFUSED}{scan.budget_failure}")
     notice = _inherited_notice(scan)
     if kind == "observe":
         return advise("\n".join(part for part in (message, notice) if part), "PreToolUse")
@@ -226,6 +236,7 @@ class _RepoScan:
 class _RepoScans(NamedTuple):
     rows: list[_RepoScan]
     unread: str
+    budget_failure: str = ""
 
 
 class _CommitContent(NamedTuple):
@@ -238,6 +249,7 @@ class _CommitScan:
     repository_rows: list[_RepoScan]
     message_rows: list[dict]
     outer_config: dict
+    budget_failure: str = ""
 
 
 def _record_all(
@@ -293,6 +305,8 @@ def _repo_findings_by_repo(
     rows = []
     seen = set()
     unread = ""
+    budget_failure = ""
+    budget = StagedScanBudget()
     for i, call in enumerate(calls):
         if call.verb != "commit" or call.new_folder or (repo := call.repo()) is None:
             continue
@@ -302,17 +316,45 @@ def _repo_findings_by_repo(
         if blobs is None:
             continue
         amended = "--amend" in call.args
-        parents = view().commit_parents(repo, "HEAD") if amended else ["HEAD"]
+        try:
+            parents = (
+                view().commit_parents(repo, "HEAD", until=budget.deadline)
+                if amended
+                else ["HEAD"]
+            )
+        except OutOfTime:
+            target = first_staged_path(blobs) or str(repo)
+            record_deadline_gap(target)
+            budget_failure = budget_failure or budget_message(target, TIME_BUDGET)
+            break
         if parents is None and not covered[i]:
             raise UnreadableCommit(UNREAD_INDEX.format(repo=repo))
         if parents is None:
             continue
         base = parents[:1]
-        key = (repo, tuple(base), frozenset(blobs.items()))
+        revision_cache: dict[tuple[str, str], str | None] = {}
+        try:
+            renames = staged_test_renames(
+                repo, call, calls[:i], cfg, blobs, parents,
+                until=budget.deadline, revision_cache=revision_cache,
+            )
+        except OutOfTime:
+            target = first_staged_path(blobs) or str(repo)
+            record_deadline_gap(target)
+            budget_failure = budget_failure or budget_message(target, TIME_BUDGET)
+            break
+        key = (repo, tuple(base), frozenset(blobs.items()), frozenset(renames.items()))
         if key not in seen:
-            rows.append(_RepoScan(cfg, *_repo_findings(repo, cfg, start_head, blobs, base)))
+            scan = _repo_findings(
+                repo, cfg, start_head, blobs, base, renames,
+                budget=budget, revision_cache=revision_cache,
+            )
+            rows.append(_RepoScan(cfg, scan.findings, scan.inherited))
+            budget_failure = budget_failure or scan.budget_failure
             seen.add(key)
-    return _RepoScans(rows, unread)
+            if budget.is_deadline_exceeded():
+                break
+    return _RepoScans(rows, unread, budget_failure)
 
 
 @contextmanager
@@ -332,22 +374,21 @@ def _scan_index(path: Path | None):
 
 
 def _repo_findings(
-    repo: Path, cfg: dict, start_head: str | None, blobs: dict[str, bytes], base: list[str],
-) -> tuple[list[dict], list[dict]]:
+    repo: Path,
+    cfg: dict,
+    start_head: str | None,
+    blobs: dict[str, bytes],
+    base: list[str],
+    renames: dict[str, str] | None = None,
+    *,
+    budget: StagedScanBudget | None = None,
+    revision_cache: dict[tuple[str, str], str | None] | None = None,
+) -> StagedScanResult:
     incoming = incoming_commits(repo, start_head)
-    findings: list[dict] = []
-    inherited: list[dict] = []
-    for path, raw in blobs.items():
-        if is_binary_content(path, raw):
-            continue
-        text = raw.decode("utf-8", errors="replace")
-        scanned = file_length_findings(path, text) if scannable_text(text, cfg) is None else scan_all(path, text, index_scan_config(cfg, path, repo))
-        previous = [revision_text(repo, revision, path) for revision in (*base, *incoming)]
-        owned, carried = split_against(previous, path, scanned, cfg, text)
-        findings.extend({**finding, "path": path} for finding in owned)
-        if incoming:
-            inherited.extend({**finding, "path": path} for finding in carried)
-    return findings, inherited
+    return scan_staged_blobs(
+        repo, cfg, blobs, base, incoming,
+        renames=renames, budget=budget, revision_cache=revision_cache,
+    )
 
 
 def _scan_message(text: str | None, cfg: dict) -> list[dict]:
